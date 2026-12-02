@@ -262,10 +262,11 @@
                         if (objMatch) {
                             try {
                                 const historyObj = JSON.parse(objMatch[0]);
-                                historyData = deepMerge(historyData, historyObj, [], historyTemplate);
-                                item.messageCount = 0;
-                                if (historyObj.故事历程) {
-                                    item.messageCount = historyObj.故事历程.length;
+                                // 模板回声防护：残留楼层（如上一轮合并 prompt 被复读进楼层）的
+                                // 尾部块可能就是未改动的模板本身（占位符 {{...}} 原样），
+                                // 与当前模板逐字段一致时视为回声，跳过合并避免占位符条目污染历程
+                                if (!historyTemplate || JSON.stringify(historyObj) !== JSON.stringify(historyTemplate)) {
+                                    historyData = deepMerge(historyData, historyObj, [], historyTemplate);
                                 }
                             } catch (e) {
                                 console.error(`[Chat History Optimization] NEW_HISTORY JSON parse error at chat[${j}]:`, e);
@@ -290,7 +291,10 @@
                                     // 遗留字段清理：旧版 LLM 输出可能带顶层 allowUpdate，
                                     // 此处直接丢弃，防止被动态键模板误收为角色名。
                                     delete charObj.allowUpdate;
-                                    characterData = deepMerge(characterData, charObj, [], characterTemplate);
+                                    // 模板回声防护（同 NEW_HISTORY）：未改动的角色卡模板不合并
+                                    if (!characterTemplate || JSON.stringify(charObj) !== JSON.stringify(characterTemplate)) {
+                                        characterData = deepMerge(characterData, charObj, [], characterTemplate);
+                                    }
                                 } catch (e) {
                                     console.error(`[Chat History Optimization] NEW_CHARACTER_CARD JSON parse error at chat[${j}]:`, e);
                                     console.error(`[Chat History Optimization] NEW_CHARACTER_CARD content:`, objMatch[0]);
@@ -710,9 +714,11 @@ ${newCharacterCardTemplate}
     /**
      * 分层注入核心：把故事数据装配为 中段历程 + 正文（verbatim 尾部）。
      *
-     * - 正文：倒数第 keepCount 条 assistant 回复起的原文（其 messageCount 对应的
-     *   历程条目已被正文覆盖，从历程中排除，避免重复）。
-     * - 中段：历程中未被正文覆盖的条目，按天分组后从最旧侧折叠为
+     * - 正文：倒数第 keepCount 条 assistant 回复起的原文（拼接前移除每条消息
+     *   尾部的 <NEW_STORY_DATA> 协议块：块内容已由 mergeDataInfo 解析进历程/
+     *   角色卡，且最终消息恒附带 NEW_STORY_DATA 模板，重复注入只浪费 token；
+     *   因此 keep 楼层的历程条目不会因正文而"被覆盖"，全部保留在中段）。
+     * - 中段：历程条目按天分组后从最旧侧折叠为
      *   L1 天摘要 / L(k≥2) 合并摘要（见 planFoldSlots），使
      *   中段+正文+角色卡 ≤ contentLimit。
      * - 折叠：触发条件为全量 > contentLimit；token 够用时零压缩（全量原文），
@@ -721,7 +727,7 @@ ${newCharacterCardTemplate}
      *   使最终 lastMessage（含 STORY_DATA 骨架与 NEW_STORY_DATA 模板）≤ tokenLimit。
      * - 未触发：全量注入，不裁剪。
      *
-     * @param {object[]} chatCopy - 聊天记录的深拷贝（mergeDataInfo 会写入 messageCount）
+     * @param {object[]} chatCopy - 聊天记录的深拷贝（deepMerge/RoleTrack 可能改写条目对象，不能污染 ST 数据）
      * @param {{runFold?: boolean}} options - runFold=false 时只判断是否触发，不执行折叠
      */
     // ------------------------------------------------------------------
@@ -811,7 +817,7 @@ ${newCharacterCardTemplate}
      * hier = NS.SubSummary.getCoverage() 只读快照（无 LLM）。
      * midBudgetEst 为估算口径的中段预算（estChars 单位）。
      * 天为原子单位：整天要么原文、要么摘要、要么丢弃。
-     * 部分落在正文覆盖区（tailCovered）的天永不折叠（其 L1 文本含正文内容，会重复）。
+     * 部分条目不在中段内的天永不折叠（L1 文本覆盖整天，含中段外的条目，注入会重复）。
      * 返回 { days, upperUsed }：
      *   days: [{dayKey, label, count, entries, locations, level, text, endKey, dropped}]
      *     level 0=原文，1=天摘要，≥2=上层合并，dropped=true=已丢弃。
@@ -934,6 +940,25 @@ ${newCharacterCardTemplate}
         return out;
     }
 
+    // 清理 keep 正文拼接中的插件协议残留（未匹配时原样返回，保证普通正文 verbatim）：
+    // 1. 尾部的 <NEW_STORY_DATA>...</NEW_STORY_DATA> 协议块——当前回复的历程/角色卡载体，
+    //    已由 mergeDataInfo 解析进历程/角色卡，且最终消息恒附带 NEW_STORY_DATA 模板，
+    //    保留原文只会重复占 token 并干扰模型输出格式；
+    // 2. 完整的 <STORY_DATA>...</STORY_DATA> 骨架——上一轮合并 prompt 被模型复读/残留进
+    //    楼层的痕迹，其 HISTORY 内容与历程区重复，保留会导致最终消息出现两个 </HISTORY>。
+    // 整条都是协议（骨架开头、块结尾）的残留楼层直接丢弃（无独有正文，数据已由块解析）。
+    function stripStoryProtocol(mes) {
+        const text = String(mes || '');
+        if (/^\s*<STORY_DATA>[\s\S]*<\/STORY_DATA>\s*$/i.test(text)
+            || /^\s*<STORY_DATA>[\s\S]*<\/NEW_STORY_DATA>\s*$/i.test(text)) {
+            return '';
+        }
+        let stripped = text
+            .replace(/<STORY_DATA>[\s\S]*?<\/STORY_DATA>(?:\s*\*\*[\s\S]*?\*\*)?/gi, '')
+            .replace(/(?:\s*<NEW_STORY_DATA>[\s\S]*?<\/NEW_STORY_DATA>)+\s*$/i, '');
+        return stripped !== text ? stripped.trim() : text;
+    }
+
     async function buildPromptData(chatCopy, options) {
         const runFold = Boolean(options && (options.runFold !== undefined ? options.runFold : options.runRag));
         const historyTemplate = parseTemplate(Settings.get('historyPrompt'), true);
@@ -968,27 +993,23 @@ ${newCharacterCardTemplate}
         let tailPos = assistantIdxArr.length - keepCount;
         const buildTail = (pos) => {
             const startIdx = assistantIdxArr[pos];
-            let covered = 0;
-            const text = chatCopy
+            return chatCopy
                 .slice(startIdx)
                 .filter(item => item && item.is_user === false)
                 .map(item => {
                     if (!item || !item.mes) return '';
-                    covered += item.messageCount || 0;
-                    return item.mes;
+                    // 拼接前清理协议残留（尾部 NEW_STORY_DATA 块 / 合并 prompt 骨架回声）
+                    return stripStoryProtocol(item.mes);
                 })
+                .filter(Boolean)
                 .join('\n');
-            return { text, covered };
         };
-        const initialTail = keepCount > 0 ? buildTail(tailPos) : { text: '', covered: 0 };
-        let tailText = initialTail.text;
-        let tailCovered = initialTail.covered;
+        let tailText = keepCount > 0 ? buildTail(tailPos) : '';
 
-        // --- 历程拆分：maxDay 从完整历程计算；正文覆盖的尾部条目从中段排除 ---
+        // --- 历程拆分：maxDay 从完整历程计算；keep 楼层的块已从正文剥离，
+        // 其历程条目不再被正文覆盖，全部保留在中段 ---
         const fullJourney = Array.isArray(historyData.故事历程) ? historyData.故事历程 : [];
-        let midEntries = tailCovered > 0
-            ? fullJourney.slice(0, Math.max(0, fullJourney.length - tailCovered))
-            : [...fullJourney];
+        let midEntries = [...fullJourney];
         const midMaxDay = computeMaxDay(fullJourney);
         delete historyData.故事历程;
 
@@ -1020,24 +1041,18 @@ ${newCharacterCardTemplate}
 
         if (hierWillActivate && runFold && midEntries.length > 0) {
             // 正文硬上限：正文+角色卡超 contentLimit 时从最旧整条 assistant 消息丢弃，
-            // 其历程条目回归中段（仍可被折叠覆盖）
+            // 缩小 verbatim 尾部（其历程条目本就保留在中段，仍可被折叠覆盖）
             let tailTok = await getTokenCountAsync(tailText + charJson);
             while (tailTok > contentLimit && tailPos < assistantIdxArr.length - 1) {
                 tailPos++;
-                const t = buildTail(tailPos);
-                tailText = t.text;
-                tailCovered = t.covered;
-                midEntries = tailCovered > 0
-                    ? fullJourney.slice(0, Math.max(0, fullJourney.length - tailCovered))
-                    : [...fullJourney];
-                fullMidMarkdown = renderJourneyMarkdown(midEntries, midMaxDay);
+                tailText = buildTail(tailPos);
                 tailTok = await getTokenCountAsync(tailText + charJson);
             }
             if (tailTok > contentLimit) {
                 console.warn(`[Chat History Optimization] 正文+角色卡（${tailTok}）超出内容预算（${contentLimit}）且无可丢弃消息，最终将超 tokenLimit，请调大 tokenLimit 或调小 keepCount`);
             }
             const midBudget = Math.max(0, contentLimit - tailTok);
-            // 全历程/中段按天计数：判定"完全落在中段内"的天（部分被正文覆盖的天永不折叠）
+            // 全历程/中段按天计数：判定"完全落在中段内"的天（有条目缺失的天永不折叠）
             const fullDayCounts = new Map();
             for (const e of fullJourney) {
                 const dk = dayKeyOf(e);
@@ -1229,7 +1244,7 @@ ${newCharacterCardTemplate}
             return;
         }
 
-        // 深拷贝：mergeDataInfo 会写入 item.messageCount，不能污染 ST 数据
+        // 深拷贝：deepMerge/RoleTrack 可能改写条目对象，不能污染 ST 数据
         const chatCopy = JSON.parse(JSON.stringify(chat));
         const result = await assembleFinalPrompt(chatCopy, { runFold: true });
         const historyData = result.historyData;
