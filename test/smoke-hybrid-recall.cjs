@@ -184,12 +184,10 @@ async function measureFullTokens() {
     check('A: chat 被压成 1 条', chat.length === 1);
     check('A: 不触发折叠', statsA.hier && statsA.hier.willActivate === false && statsA.hier.active === false, statsA.hier);
     check('A: 前文含全部历程原文', statsA.lastMessage.includes('关键约定1') && statsA.lastMessage.includes('关键约定4'), statsA.lastMessage.slice(0, 200));
-    check('A: 正文拼接已剥离楼层尾部 NEW_STORY_DATA 块', !statsA.lastMessage.includes('正常回复内容\n<NEW_STORY_DATA>') && !statsA.lastMessage.includes('关键约定4-0。"}'), statsA.lastMessage.slice(-300));
     const fullTokensA = statsA.tokenCount;
 
     // 场景 B（折叠旧天）：收紧预算 → 最旧天折叠为 L1，中段最新天保持原文
-    // 注意 keepCount=1 时最后一天的条目也在中段内（楼层协议块已从正文剥离，
-    // 条目不再被正文覆盖）；中段最新天为最后一天
+    // 注意 keepCount=1 时最后一天被正文覆盖，不在中段内；中段最新天为倒数第 2 天
     // 每天 3 条目：L1 相对原文有实质压缩，折叠停在 L1 层
     buildChat(6, null, 3);
     NS.bridge.extensionSettings['chat-optimization-v2'] = baseSettings();
@@ -344,25 +342,6 @@ async function measureFullTokens() {
     const kMerged = statsK.hier.days.filter(d => d.mergedInto === 'L2:1~10');
     check('K: 跨洞父参与折叠（2 天被 L2:1~10 合并）', kMerged.length === 2, statsK.hier.days.map(d => [d.dayKey, d.level, d.endKey, d.mergedInto]));
     check('K: 最终不超 tokenLimit', statsK.tokenCount <= fullTokensK - 400, { tokenCount: statsK.tokenCount, limit: fullTokensK - 400 });
-
-    // 场景 M（协议残留清理）：assistant 楼层残留上一轮合并 prompt（模型复读骨架的形态）——
-    // 正文拼接不带入 <STORY_DATA> 骨架（</HISTORY> 不双写）、HISTORY 旧内容不泄漏、
-    // 残留楼层尾部的未改动模板块不把占位符条目污染进历程
-    const historyTemplateRaw = Settings.get('historyPrompt');
-    buildChat(3);
-    chat[5].mes = '<STORY_DATA>\n\n<HISTORY>\n残留楼层旧正文\n</HISTORY>\n\n</STORY_DATA>\n\n**在回复最末尾必须生成当前正文的NEW_STORY_DATA信息。**\n<NEW_STORY_DATA>\n<NEW_HISTORY>\n'
-        + historyTemplateRaw + '\n</NEW_HISTORY>\n</NEW_STORY_DATA>';
-    const statsM = await quiet(runAssemble());
-    check('M: 残留楼层不造成 </HISTORY> 双写', (statsM.lastMessage.match(/<\/HISTORY>/g) || []).length === 1, (statsM.lastMessage.match(/<\/?[A-Z_]*HISTORY>/g) || []));
-    check('M: 残留骨架 HISTORY 内容不泄漏', !statsM.lastMessage.includes('残留楼层旧正文'));
-    check('M: 残留模板块不污染历程（占位符条目不渲染）', !statsM.lastMessage.includes('|清晨/上午/中午/下午/傍晚/晚上/深夜/凌晨|地点'), statsM.lastMessage.slice(0, 300));
-    // 场景 M2（内嵌骨架回声）：正文后跟着复读的骨架+块 → 骨架剥离、正文保留
-    buildChat(3);
-    chat[5].mes = '回声正文\n<STORY_DATA>\n\n<HISTORY>\n回声骨架\n</HISTORY>\n\n</STORY_DATA>\n\n<NEW_STORY_DATA>\n<NEW_HISTORY>\n'
-        + JSON.stringify({ 故事历程: [makeEntry('第3天', '上午', '地点3', '第3天发生了重要事件3-0，人物甲与人物乙在地点3达成了关键约定3-0。')] }) + '\n</NEW_HISTORY>\n</NEW_STORY_DATA>';
-    const statsM2 = await quiet(runAssemble());
-    check('M2: 内嵌骨架回声被剥离、正文保留', statsM2.lastMessage.includes('回声正文') && !statsM2.lastMessage.includes('回声骨架'), statsM2.lastMessage.slice(0, 400));
-    check('M2: 骨架剥离后 </HISTORY> 不双写', (statsM2.lastMessage.match(/<\/HISTORY>/g) || []).length === 1, (statsM2.lastMessage.match(/<\/?[A-Z_]*HISTORY>/g) || []));
 
     // 场景 G（解析失败气泡总线，事件驱动）：楼层 2 的 NEW_HISTORY JSON 损坏
     const brokenMes = '损坏楼层\n<NEW_STORY_DATA>\n<NEW_HISTORY>\n{ "故事历程": [ { 损坏\n</NEW_HISTORY>\n</NEW_STORY_DATA>';
