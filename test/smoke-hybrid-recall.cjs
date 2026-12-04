@@ -184,6 +184,7 @@ async function measureFullTokens() {
     check('A: chat 被压成 1 条', chat.length === 1);
     check('A: 不触发折叠', statsA.hier && statsA.hier.willActivate === false && statsA.hier.active === false, statsA.hier);
     check('A: 前文含全部历程原文', statsA.lastMessage.includes('关键约定1') && statsA.lastMessage.includes('关键约定4'), statsA.lastMessage.slice(0, 200));
+    check('A: 正文楼层 NEW_STORY_DATA 原始块已剥离', !statsA.lastMessage.includes('"故事历程":[{'), 'raw-block-leak');
     const fullTokensA = statsA.tokenCount;
 
     // 场景 B（折叠旧天）：收紧预算 → 最旧天折叠为 L1，中段最新天保持原文
@@ -208,6 +209,7 @@ async function measureFullTokens() {
     check('B: 有天被折叠', statsB.hier.foldedDays >= 1, statsB.hier);
     const dayB = Object.fromEntries(statsB.hier.days.map(d => [d.dayKey, d.level]));
     check('B: 中段最新天保持原文（level 0）', dayB['5'] === 0, dayB);
+    check('B: 被正文覆盖的天不折叠且条目回归中段（# 第6天|）', dayB['6'] === 0 && statsB.lastMessage.includes('# 第6天|'), dayB);
     check('B: 最旧天已折叠（level ≥ 1）', (dayB['1'] || 0) >= 1, dayB);
     check('B: 前文含最旧天 L1 全文', l1Text1 && statsB.lastMessage.includes(l1Text1), l1Text1);
     check('B: 前文不含最旧天 L0 块头（# 第1天|上午|）', !statsB.lastMessage.includes('# 第1天|上午|'), 'dup-check');
@@ -342,6 +344,22 @@ async function measureFullTokens() {
     const kMerged = statsK.hier.days.filter(d => d.mergedInto === 'L2:1~10');
     check('K: 跨洞父参与折叠（2 天被 L2:1~10 合并）', kMerged.length === 2, statsK.hier.days.map(d => [d.dayKey, d.level, d.endKey, d.mergedInto]));
     check('K: 最终不超 tokenLimit', statsK.tokenCount <= fullTokensK - 400, { tokenCount: statsK.tokenCount, limit: fullTokensK - 400 });
+
+    // 场景 M（正文剥离 NEW_STORY_DATA，v2.28.0）：keepCount 内楼层的原始块不再拼进
+    // 最终消息（含截断生成的未闭合尾块），其历程条目回归中段 markdown（天数/时间段
+    // 连续性保留），楼层原文其余部分保留，ST chat 楼层数据不被修改
+    buildChat(4);
+    // 楼层 2（chat[3]）模拟生成中断的未闭合尾块
+    chat[3].mes = '截断楼层正文标记M\n<NEW_STORY_DATA>\n<NEW_HISTORY>\n{ "故事历程": [ { "天数": "第2天"';
+    NS.bridge.extensionSettings['chat-optimization-v2'] = baseSettings({ keepCount: 4 });
+    const mesBackupM = chat.map(m => m.mes);
+    await quiet(NS.Engine.refreshStats());
+    const statsM = NS.Engine.getStats();
+    check('M: 楼层原文保留（剥离块后其余正文仍在）', statsM.lastMessage.includes('正常回复内容') && statsM.lastMessage.includes('截断楼层正文标记M'), statsM.lastMessage.slice(0, 200));
+    check('M: NEW_STORY_DATA 原始块已剥离', !statsM.lastMessage.includes('"故事历程":[{'), 'raw-block-leak');
+    check('M: 未闭合尾块一并剥离', !statsM.lastMessage.includes('{ "故事历程": [ { "天数": "第2天"'), 'open-tail-leak');
+    check('M: 正文楼层历程条目回归中段 markdown', statsM.lastMessage.includes('关键约定1') && statsM.lastMessage.includes('# 第3天|') && statsM.lastMessage.includes('关键约定4'), statsM.lastMessage.slice(0, 200));
+    check('M: ST chat 楼层数据不被修改', chat.every((m, i) => m.mes === mesBackupM[i]));
 
     // 场景 G（解析失败气泡总线，事件驱动）：楼层 2 的 NEW_HISTORY JSON 损坏
     const brokenMes = '损坏楼层\n<NEW_STORY_DATA>\n<NEW_HISTORY>\n{ "故事历程": [ { 损坏\n</NEW_HISTORY>\n</NEW_STORY_DATA>';

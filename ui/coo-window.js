@@ -397,7 +397,7 @@
         const section = createSection('fa-solid fa-sliders', '基础设置');
         section.appendChild(createSwitchRow('启用功能', 'extensionToggle'));
         section.appendChild(createSwitchRow('启用角色卡', 'roleCardToggle'));
-        section.appendChild(createNumberRow('正文深度', '（保留的AI最后回复的完整消息数量）', 'keepCount', { min: 0, max: 100, step: 1 }));
+        section.appendChild(createNumberRow('正文深度', '（保留的AI最后回复条数，拼接时剥离其中NEW_STORY_DATA块，其历程并入前文中段）', 'keepCount', { min: 0, max: 100, step: 1 }));
         section.appendChild(createNumberRow('Token 限制', '（超限时启用分层折叠注入）', 'tokenLimit', { min: 0, max: 2000000, step: 1024 }));
         section.appendChild(createTemplateBlock('故事历程 JSON 模板', 'historyPrompt', 14, 40));
         section.appendChild(createTemplateBlock('角色卡 JSON 模板(属性注释中加入<可变>开启该属性的状态追踪)', 'characterPrompt', 10, 60));

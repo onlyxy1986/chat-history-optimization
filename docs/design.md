@@ -1,6 +1,6 @@
 # Chat History Optimization (chat-optimization-v2) — 完整流程交接文档
 
-> 版本：v2.23.0（2026-09-07）
+> 版本：v2.28.0（2026-12-04）
 > 仓库：本目录是独立 git 仓库（嵌套在 SillyTavern 安装目录内），在此提交，不要提交到父仓库。
 > 无 package.json、无构建、无 lint。功能模块为浏览器端普通脚本。
 
@@ -11,7 +11,7 @@
 这是一个 SillyTavern 第三方扩展（UI 名「剧情角色档案」），核心目标是**控制长对话发送给 LLM 的 token 量**，同时保持剧情上下文完整：
 
 1. **结构化剧情协议**：要求 AI 每次回复末尾输出 `<NEW_STORY_DATA>` 块（含 `NEW_HISTORY` 故事历程 JSON、可选 `NEW_CHARACTER_CARD` 角色卡 JSON）。插件把全部楼层的这些块解析、合并、去重，形成全局「故事历程」数组和「角色卡」映射。
-2. **分层注入**：把最终 prompt 装配为三层——`RAG 远端召回段 + 中段历程窗口 + 正文 verbatim 尾部`，在 `tokenLimit` 预算内最大化保留上下文；超预算时用检索从远期条目中挑回相关条目。
+2. **分层注入**：把最终 prompt 装配为三层——`RAG 远端召回段 + 中段历程窗口 + 正文 verbatim 尾部（v2.28.0 起拼接时剥离 NEW_STORY_DATA 协议块）`，在 `tokenLimit` 预算内最大化保留上下文；超预算时用检索从远期条目中挑回相关条目。
 3. **角色卡管理**：槽位上限淘汰 + 久未活跃丢弃（超 `ROLE_CARD_STALE_DISTANCE` 条消息未出场且非当前提问提及的角色直接丢弃，不保留空壳），阈值见 `core/constant.js`；v2.23.0 起叠加角色状态追踪的顺序合并（追踪赢）。
 4. **分层摘要（v2.21.0 起，替代逐条目二级摘要 + 混合召回）**：L0 历程条目 → L1 天摘要（一 key 一条）→ L(k≥2) 连续 `hierFanin` 个同层节点合并，纯文本摘要持久化在 `chat_metadata`，父节点以子文本哈希校验。超预算时从最旧侧压实：先尽量把最旧侧完整的同层组并成父节点（L1→L2→L3…），无完整组可并才折最旧 L0→L1，都不行才丢最旧天（高层永远在远端；最大化保留较新天的 L0 原文），token 够用时零压缩；发送前永不等 LLM，缺失部分用原文兜底。
 5. **角色状态追踪（v2.23.0 起）**：角色卡模板中属性行 `//` 注释含 `<可变>` 标签的属性按同样树形组成可变状态模版；每次助手回复后以后台对本楼层 L0（该回复的 NEW_HISTORY 条目）调一次独立 LLM 连接，输入为可变状态模版 + 本楼层 L0 + 本楼层出现角色的完整角色卡（`{角色名: 角色卡}`，v2.26.0 起叠加本楼层之前各楼层追踪状态合成后的最终状态作为基线），输出为一个 JSON 对象（以可变状态模版为树形参考，键为有状态变化的角色名），存该楼层 `extra`，装配角色卡时按楼层顺序合并为最终可变状态。
@@ -196,7 +196,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 
 1. **模板解析**：`parseTemplate(historyPrompt)`；`roleCardToggle` 开时还需 `parseTemplate(characterPrompt)`。解析失败仅 console.error，不中断（生成可能异常，UI 基础设置 tab 模板块有有效性徽章）。
 2. **mergeDataInfo**：遍历楼层 1..n 的 assistant 消息，提取每层 `NEW_HISTORY`/`NEW_CHARACTER_CARD`，用 `deepMerge` 累积成全局 `historyData`（含 `故事历程` 数组）与 `characterData`（角色名→角色卡）。同时：
-   - 每层写入 `item.messageCount = historyObj.故事历程.length`（该层贡献的历程条数，供正文覆盖计算）；
+   - 每层写入 `item.messageCount = historyObj.故事历程.length`（该层贡献的历程条数，供折叠守卫计数——正文楼层的条目虽回归中段，其天不参与折叠/合并）；
     - 任何一层缺块/解析失败 → `failedFloors.push(j)`，并记录 `failedDetails` 原因（见 §4.2）。
 3. **processCharacterData 角色卡淘汰**：
    - `MAX_SLOTS = 10`。
@@ -204,20 +204,20 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
        - `nameMatches`：角色名按 `()`/`（）`/`·`/`.` 拆出所有别名 term（`getNameSearchTerms`），任一 term 命中即可；**消歧义**：若 term 是另一个更长角色名的子串（「沈梦」⊂「沈梦瑶」），逐次出现检查是否被长名「吞掉」，至少一次独立出现才算命中。
    - 按分数降序取前 10，其余物理删除。
     - **久未活跃丢弃**：分数 < `ROLE_CARD_MENTION_SCORE` 且距最后出现 > `ROLE_CARD_STALE_DISTANCE`（100）条消息的角色直接丢弃（不保留蒸馏空壳，避免模板已删除字段的空对象污染 prompt）。
-4. **正文尾部（verbatim）**：
-   - `assistantIdxArr` = 所有非用户消息下标；取倒数第 `keepCount` 条 assistant 起，到末尾，过滤出非用户消息的 `mes` 拼接为 `tailText`。
-   - `tailCovered` = 这些 assistant 消息 `messageCount` 之和（正文已原文覆盖的历程条数）。
+4. **正文尾部（verbatim，v2.28.0 起剥离协议块）**：
+   - `assistantIdxArr` = 所有非用户消息下标；取倒数第 `keepCount` 条 assistant 起，到末尾，过滤出非用户消息的 `mes`，逐条经 `stripStoryDataBlocks` 剥离 `<NEW_STORY_DATA>…</NEW_STORY_DATA>` 原始块（含截断生成的未闭合尾块）后拼接为 `tailText`——块内容已由 `mergeDataInfo` 并入全局历程/角色卡，原样拼进正文与中段 markdown 重复且耗 token。
+   - `tailCovered` = 这些 assistant 消息 `messageCount` 之和（正文楼层的历程条数；v2.28.0 起只作折叠守卫计数，见 5/7）。
    - 边界：`keepCount=0 且只有 1 条 assistant` 时强制保留 1 条；`keepCount > assistant 数` 时钳到 assistant 数。
-5. **历程拆分**：`fullJourney = historyData.故事历程`；`midEntries = fullJourney.slice(0, length - tailCovered)`（正文覆盖的尾部条目从历程剔除，避免重复）；`midMaxDay` 从**完整历程**计算（识别「当前天」必须含被排除部分）。
+5. **历程拆分（v2.28.0）**：`fullJourney = historyData.故事历程`；`midEntries = fullJourney`（**全量**——正文已不带协议块，正文楼层的条目回归中段，天数/时间段连续性信号保留，当前天条目照常以详细格式渲染）；`midMaxDay` 从完整历程计算；`tailCovered` 仅用于守卫计数 `midDayCounts`（被正文楼层覆盖的天永不折叠/参与上层合并）。
 6. **Token 预算判定**：
     - `fullTokens = tokens(fullMidMarkdown + tailText + characterDataJson)`（`getTokenCountAsync`）。
     - **模板/包装开销（v2.9.1）**：`overheadTokens = tokens(getCharPrompt({前文:''}, {}))`——STORY_DATA 骨架 + NEW_STORY_DATA 模板恒附在最终消息上（默认模板约 2k tokens），若不扣除，最终显示的 tokenCount 永远超出 tokenLimit 一个开销量。`contentLimit = max(1, tokenLimit - overheadTokens)`，后续所有预算判定用 `contentLimit`。
     - `hierWillActivate = fullTokens > contentLimit`（无比例、无开关门槛：预算由折叠自然决定）。
     - 未触发 → 全量注入（`midMarkdown = fullMidMarkdown`），零压缩。
 7. **分层折叠路径**（触发且 `runFold` 时，见 `planFoldSlots`）：
-     - **正文硬上限（v2.9.2）**：`tokens(tailText + charJson) > contentLimit` 时从最旧整条 assistant 消息丢弃（`tailPos` 右移，其历程条目回归中段，仍可被折叠覆盖），直到装下或只剩 1 条；仍超则 console.warn（此时最终必然超限）。
+     - **正文硬上限（v2.9.2）**：`tokens(tailText + charJson) > contentLimit` 时从最旧整条 assistant 消息丢弃（`tailPos` 右移；v2.28.0 起历程条目本就全量在中段，丢弃只减少正文原文与守卫计数），直到装下或只剩 1 条；仍超则 console.warn（此时最终必然超限）。
      - `midBudget = contentLimit - tailTok`；中段按天分组（首现顺序，天为原子单位），从最旧侧折叠：
-       - **折叠优先序（从最旧侧压实）**：① 尽量把最旧侧完整的同层组并成父节点（`fanin` 个 L1 → L2、`fanin` 个 L2 → L3…，逐层上升；span 必须整体完全落在中段内，防正文重复）；② 没有可合并的完整同层组，才把最旧 L0 折成有效 L1（须完全落在中段内；部分被正文覆盖的天永不折叠）。估算阶段与精确计数兜底保持同一优先序：老天先压紧，让预算优先由高层摘要腾出，从而把较新的天尽量留成 L0 原文。
+       - **折叠优先序（从最旧侧压实）**：① 尽量把最旧侧完整的同层组并成父节点（`fanin` 个 L1 → L2、`fanin` 个 L2 → L3…，逐层上升；span 必须整体完全未被正文楼层覆盖，防正文重复）；② 没有可合并的完整同层组，才把最旧 L0 折成有效 L1（须完全未被正文楼层覆盖；被正文覆盖的天永不折叠/合并，保持 L0——防其摘要文本与正文原文重复）。估算阶段与精确计数兜底保持同一优先序：老天先压紧，让预算优先由高层摘要腾出，从而把较新的天尽量留成 L0 原文。
       - **精确计数兜底（v2.23.3 修复估算偏乐观丢整天）**：估算口径（`EST_CHARS_PER_TOKEN=1.5`）与真实 tokenizer 不一致时可能"该折的没折"（如只超 1k 却要丢 5k 的整天）。故折叠后渲染做 `getTokenCountAsync` 精确计数；仍超则按同一优先序兜底：①上层合并、②最旧可折叠 L0→L1、③都不可行才从最旧槽位逐个丢弃（被合并吞掉的天不占预算，不参与丢弃；整跨度父槽位被丢即整段消失），直至 ≤ midBudget（无次数上限，保证硬上限）。`spanFullyInside` 只要求 span 内实际存在的天全部落在中段内，数字断层直接跳过（v2.23.1 修复：此前缺一天即整父永不可用，非连续时间线白生成）。
      - 发送前永不等 LLM：只读 `SubSummary.getCoverage()` 快照，缺失摘要的天保持原文（折叠优先序②跳过），折叠抛错 → 回退全量中段。
      - `hier = {active, willActivate, days:[{dayKey,label,count,level,text,endKey,mergedInto}], upper, foldedDays, droppedDays}`（level 0=原文，1=天摘要，≥2=上层合并，-1=已丢弃），供 UI 按天展示层级。
@@ -272,7 +272,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
   - L(k≥2) → `{天数:"第X天~第Y天", 时间段:"多日", 地点:覆盖范围内出现次数 top N 地点, 历程:摘要原文}`。
   - 地点字段不全量拼接：按时间范围内出现次数取前 `Constants.SUMMARY_LOCATIONS_MAX`（默认 5）个地点（次数并列按首现顺序），用 `,` 连接，末尾追加 `等地点`（如 `A,B,C等地点`），避免跨天父摘要把所有地点铺开撑大 token。跨天父摘要按 span 内各天 `locationCounts` 求和后取 top。
 - 摘要原文原样使用，不走 `extractItemProcess` 的补句号逻辑；`maxDay` 仍从完整 L0 计算后透传各段。
-- 正文 tail 保持 assistant 原文 verbatim 接最后（对话与历程本质不同，不统一）。
+- 正文 tail 为 assistant 原文（v2.28.0 起拼接时剥离其中 NEW_STORY_DATA 原始块，其历程条目已在历程 markdown 中）接最后（对话与历程本质不同，不统一）。
 
 ## 8. 分层摘要模块（subsummary.js，v2.21.0 重写）
 
@@ -401,7 +401,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 |---|---|---|
 | `extensionToggle` | false | 总开关（关 → 拦截器直接 return，ST 用原始 chat） |
 | `roleCardToggle` | true | 角色卡功能（关 → 不注入 CHARACTER_CARD 与 NEW_CHARACTER_CARD 模板、不解析卡片段） |
-| `keepCount` | 3 | 正文 verbatim 保留的 assistant 回复条数 |
+| `keepCount` | 3 | 正文保留的 assistant 回复条数（拼接时剥离 NEW_STORY_DATA 块，其历程并入前文中段） |
 | `tokenLimit` | 51200 | prompt token 上限（v2.9.1 起先扣除模板/包装开销再分配内容预算，保证最终 tokenCount ≤ 该值） |
 | `historyPrompt` | （中文 JSON 模板） | NEW_HISTORY 模板，产品数据 |
 | `characterPrompt` | （中文 JSON 模板） | NEW_CHARACTER_CARD 模板，产品数据 |
@@ -441,7 +441,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 | 预览/刷新与生成走同一 `assembleFinalPrompt` | 保证「发送预览」与实际发送逐字一致（含 RAG 检索与首条后缀） |
 | token 计数基于最终 lastMessage（含模板包装） | 与实际发送内容一致，预算判定不漂移 |
 | 预算先扣除模板/包装开销（v2.9.1，contentLimit） | 最终消息恒含 STORY_DATA 骨架 + NEW_STORY_DATA 模板（默认模板 ~2k tokens）；不扣除时显示的 tokenCount 系统性超出 tokenLimit，限制越小超出比例越大 |
-| 正文 verbatim + 历程分层 | 近期对话必须原文（语气/细节），远期用分层摘要压缩；token 够用时零压缩 |
+| 正文原文（剥离协议块）+ 历程分层 | 近期对话必须原文（语气/细节），远期用分层摘要压缩；token 够用时零压缩；v2.28.0 起拼接剥离 NEW_STORY_DATA 原始块（内容已并入历程/角色卡，保留既重复又耗 token），其历程条目回归中段保住天数/时间段连续性，被正文覆盖的天仍不折叠（守卫 midDayCounts） |
 | 折叠按天原子 + 从最旧侧压实 | 天不可拆（整天要么原文要么摘要要么丢弃）；只压缩最旧的天，高层永远在远端；优先把最旧侧完整同层组并成父节点（L1→L2→L3…），无完整组可并才折 L0→L1，最大化保留较新天的 L0 原文 |
 | 折叠估算按「详细格式」计费 | 最坏成本估计，避免混入聚合天分组后超预算 |
 | 天级 FNV 哈希失效 + 上层 childHash | 某天条目变化只脏该天 L1 与祖先链；上层节点键为 span，新增天不扰动旧节点 |
@@ -492,7 +492,7 @@ node test/smoke-hybrid-recall.cjs
 
 - mock `window/document/navigator` + `NS.bridge`（假 `getTokenCountAsync` = 长度/1.5 且计数 `tokenCallCount`，与 `EST_CHARS_PER_TOKEN` 同口径；`chat_metadata` 内存对象；最小事件总线 `eventSource` + `fireEvent` 触发器；全局 `fetch` 桩按模板类型回确定性纯文本摘要并计数 `fetchCallCount`），用 `(0,eval)` 按加载序注入 `constant/settings/engine/subsummary` 四个模块。
 - 额外 mock：`Engine.onParseFail` 订阅间谍（验证解析失败气泡广播）。
-- 构造多天假聊天（默认一楼层一条，B/C 场景每天 3 条），跑 8 个场景（预算相对全量动态校准）：
+- 构造多天假聊天（默认一楼层一条，B/C 场景每天 3 条），跑 15 个确定性场景（预算相对全量动态校准）：A/B/C/D/E/F/G/G2 见下；I（删楼层 L1 不误伤）/J（整组合并 + fanin 切换）/L（封天）/K（断层跨洞父）/H（profile 附加参数透传）见代码；
   - **A**（零压缩）：token 充足 → 不触发折叠，chat 压成 1 条，前文含全部原文。
   - **B**（折叠旧天）：收紧预算 → 最旧天折叠为 L1（伪条目 `# 第X天|全天|` 与原文同形），中段最新天保持原文；装配过程 fetch 计数为 0（发送永不等待）；天为原子单位。
   - **C**（上层合并）：20 天 fanin 3 → 生成 6 个 L2；深压预算 → 从最旧侧压实（L2→L3 逐层上升），实际渲染槽位从旧到新层级非递增（高层离尾远），跨天伪条目含 `|多日|`，最终不超限。
@@ -501,6 +501,7 @@ node test/smoke-hybrid-recall.cjs
   - **F**（fanin 钳制）：1 → 2，99 → 10。
   - **G**（解析失败气泡总线，事件驱动）：某楼层 NEW_STORY_DATA 块 JSON 损坏 → `MESSAGE_RECEIVED` 事件触发引擎检查，经 `onParseFail` 广播该楼层与原因；同内容再次到达不重复广播（历史失败不触发）。
   - **G2**（编辑修复/再损坏）：修复楼层后 `MESSAGE_EDITED` 不再广播且失败基线清空；再次损坏则重新广播（修复后重新损坏可再提示）。
+  - **M**（正文剥离 NEW_STORY_DATA，v2.28.0）：keepCount 内楼层的原始块（含截断生成的未闭合尾块）不出现在最终消息；其历程条目回归中段 markdown（含当前天详细格式头 `# 第N天|`）；楼层原文其余部分保留；经 `refreshStats` 路径校验 ST chat 楼层数据不被修改。A/B 场景另断言原始块已剥离、被正文覆盖的天不折叠且条目在中段。
 - 改折叠装配/层级生成逻辑后**必须跑此测试**；新增场景往 `check` 里加。
 
 ### 15.1.1 角色状态追踪冒烟测试
@@ -542,6 +543,7 @@ node test/smoke-roletrack.cjs
 
 | 版本 | 内容 |
 |---|---|
+| 2.28.0 | **正文拼接剥离 NEW_STORY_DATA 块**：keepCount 内楼层原文拼进正文时逐条剥离 `<NEW_STORY_DATA>…</NEW_STORY_DATA>` 原始块（含截断生成的未闭合尾块；`stripStoryDataBlocks`，temper 正则与解析同族、纯函数不改写楼层数据）——块内容已由 `mergeDataInfo` 并入全局历程/角色卡，原样保留与中段重复且耗 token。连带语义修正：正文楼层的历程条目不再视为「已被正文原文覆盖」，全部历程条目回归中段 markdown（`midEntries = fullJourney`，天数/时间段连续性信号保留，当前天照常详细格式）；`tailCovered` 降级为折叠守卫计数（`midDayCounts` 只计未被覆盖条目；被正文楼层覆盖的天永不折叠/参与上层合并，保持 L0——防其摘要文本与正文原文重复；`fullyInside`/`spanFullyInside` 判定口径不变）；正文硬上限丢弃最旧楼层时不再重算中段（条目本就全量在中段）。UI「正文深度」提示注明剥离行为；冒烟测试 A/B 增加剥离与守卫断言、新增 M 场景（剥离 + 未闭合尾块 + 条目回归中段 + 不改 ST chat） |
 | 2.27.0 | **故事历程 tab 完整楼层时间线**：被上层合并吞掉的天（`stats.hier.days[].mergedInto` 非空）不再从列表隐藏——所有天与其楼层卡片均展示，楼层序号不再出现断层；被合并的天头部显示「已并入 Lx:… 合并摘要」标注（新增 `.coo-story-merged` 徽章样式，替代原层级徽章），天摘要块与生成按钮保留；删除 `orphanOnly` 隐藏判定（改为无条件渲染所有天分组） |
 | 2.26.0 | **角色状态追踪生成基线修复**：单楼层生成（`runOne`）发 LLM 前，`{{角色列表}}` 的角色卡原为 `Engine.getKnownRoleCards()` 的原始卡（未含任何追踪状态），LLM 按角色卡原始值推断变化；现改为先经 `applyToCharacterData(roleCards, null, floor)` 把本楼层之前各楼层追踪状态合成后的最终状态（`getMergedStates(chatRef, maxFloor)` 新增可选排他上界 `maxFloor`，只合并 < 本楼层的存档）按最终装配同口径（后楼层赢、未知键跳过）覆盖到角色卡可变子树——LLM 基于“本楼层之前的当前最终状态”推断；本楼层自身存档与后续楼层不参与基线（避免自我引用与未来信息泄漏），clone 后合并不动全集快照，基线合并失败回退原始卡；最终装配路径（`buildPromptData` 全楼层合并）行为不变；冒烟测试新增 L 场景（逐楼层生成 prompt 基线断言） |
 | 2.25.0 | **UI 重组：故事历程 tab 成为全部结果的统一展示页**：「分层摘要」「角色状态」tab 改为纯设置页（状态行/统计行/可变模版预览/补齐·重建·擦除按钮/逐楼层卡片全部移出）；故事历程 tab 顶部改为分组工具栏（虚线框分组：楼层范围查询 + 分层摘要操作 + 角色状态操作），楼层范围查询同时作用于历程条目与角色状态；天内按楼层统一卡片（`buildStoryFloorCard`：楼层号 + 历程条数 + 已追踪/已过期/缺失徽章 + 单楼层生成/重新生成按钮 + 楼层内历程条目 + 角色状态区仅在有变化时显示整对象单行 JSON（空/未追踪不显示，不树形格式化），角色状态单次轻量快照（只读 extra + hash，不走 LLM）只保留查询范围内楼层；“有追踪覆盖但条目去重后无新增历程”的楼层按 SubSummary 天→楼层映射归位所属天（orphanOnly 天保留展示，即使被上层合并吞掉）；`renderRoleTrackList`/`buildRoleTrackFloorCard`/`refreshRoleTrackPanel` 删除；`RoleTrack.onStatus` 完成态重绘条件由角色状态 tab 改为故事历程 tab。**文案带功能前缀**：角色状态不再独占专页，楼层卡片徽章（角色状态已追踪/已过期/角色状态未追踪）、单楼层按钮（生成/重新生成角色状态追踪）、两条状态行（分层摘要…/角色状态追踪…）、统计行（分层摘要统计…/角色状态追踪…/可变状态模版…）与空态文案均加功能前缀避免歧义，天摘要按钮明确为「生成/重新生成天摘要」。**模板 tab 并入基础设置**：故事历程/角色卡两个 JSON 模板块移入「基础设置」tab（`renderTemplatesTab` 删除，`TABS`/`TAB_RENDERERS` 去掉 `templates`，旧 `coo_active_tab=templates` 经存在性校验回退 settings），角色卡模板块标题改为「角色卡 JSON 模板(属性注释中加入<可变>开启该属性的状态追踪)」，去标记提示同步指向基础设置 tab |

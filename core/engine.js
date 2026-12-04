@@ -439,6 +439,27 @@
         return parts.map(s => (s || '').trim()).filter(Boolean).join('\n');
     }
 
+    // ---------------------------------------------------------------------------
+    // 正文楼层原文剥离 <NEW_STORY_DATA> 块（v2.28.0）
+    //
+    // 块内容已由 mergeDataInfo 解析并入全局历程/角色卡，楼层原文原样拼进正文会与
+    // 中段 markdown 重复且耗 token。拼接口径（buildTail）：
+    //   ① 先移除全部完整块（temper (?:(?!<NEW_STORY_DATA>)[\s\S])*? 与解析正则同族，
+    //      不跨新开标签；块前的一个换行随块一并吸收，避免残留空行）；
+    //   ② 再移除截断生成遗留的未闭合尾块（从最后一个开标签起删到串尾）。
+    // 纯函数：返回新字符串，不改写入参（chatCopy 楼层 mes 保持原样，供解析/哈希复用）。
+    // ---------------------------------------------------------------------------
+    const STORY_DATA_BLOCK_STRIP_RE = /(?:\n[ \t]*)?<NEW_STORY_DATA>(?:(?!<NEW_STORY_DATA>)[\s\S])*?<\/NEW_STORY_DATA>/gi;
+    const STORY_DATA_OPEN_TAIL_STRIP_RE = /(?:\n[ \t]*)?<NEW_STORY_DATA>(?:(?!<NEW_STORY_DATA>)[\s\S])*$/gi;
+
+    function stripStoryDataBlocks(text) {
+        if (typeof text !== 'string' || text === '') return text;
+        return text
+            .replace(STORY_DATA_BLOCK_STRIP_RE, '')
+            .replace(STORY_DATA_OPEN_TAIL_STRIP_RE, '')
+            .trim();
+    }
+
     // 故事块解析结果缓存：以楼层消息对象为键，
     // 按 (mes 引用 + 当前 swipe 文本引用) 双重校验有效性——
     // 字符串不可变，mes 被替换或当前 swipe 内容变化都会导致引用不同而自动重解析。
@@ -710,11 +731,14 @@ ${newCharacterCardTemplate}
     /**
      * 分层注入核心：把故事数据装配为 中段历程 + 正文（verbatim 尾部）。
      *
-     * - 正文：倒数第 keepCount 条 assistant 回复起的原文（其 messageCount 对应的
-     *   历程条目已被正文覆盖，从历程中排除，避免重复）。
-     * - 中段：历程中未被正文覆盖的条目，按天分组后从最旧侧折叠为
+     * - 正文：倒数第 keepCount 条 assistant 回复起的原文（拼接时剥离其中的
+     *   <NEW_STORY_DATA> 块——内容已由 mergeDataInfo 并入历程/角色卡，原样保留
+     *   既重复又耗 token；其 messageCount 对应的历程条目回归中段，天数/时间段
+     *   连续性信号不丢失）。
+     * - 中段：全部历程条目，按天分组后从最旧侧折叠为
      *   L1 天摘要 / L(k≥2) 合并摘要（见 planFoldSlots），使
-     *   中段+正文+角色卡 ≤ contentLimit。
+     *   中段+正文+角色卡 ≤ contentLimit；被正文楼层覆盖的天永不折叠/合并
+     *   （守卫计数 midDayCounts，防其摘要文本与正文原文重复）。
      * - 折叠：触发条件为全量 > contentLimit；token 够用时零压缩（全量原文），
      *   不够时只折叠最旧的天，高层摘要永远只出现在远端。
      * - 预算基于 contentLimit = max(1, tokenLimit - 模板/包装开销)，
@@ -807,11 +831,14 @@ ${newCharacterCardTemplate}
     }
 
     /**
-     * 规划中段折叠：midEntries（时间序）按天分组（首现顺序），从最旧侧折叠。
+     * 规划中段折叠：midEntries（时间序，v2.28.0 起为全量条目——正文楼层条目回归中段）
+     * 按天分组（首现顺序），从最旧侧折叠。
      * hier = NS.SubSummary.getCoverage() 只读快照（无 LLM）。
      * midBudgetEst 为估算口径的中段预算（estChars 单位）。
+     * midDayCounts 为未被正文楼层覆盖的按天计数（折叠守卫）。
      * 天为原子单位：整天要么原文、要么摘要、要么丢弃。
-     * 部分落在正文覆盖区（tailCovered）的天永不折叠（其 L1 文本含正文内容，会重复）。
+     * 被正文楼层覆盖的天（midDayCounts 计数 < 全量）永不折叠/参与上层合并，
+     * 保持 L0 原文渲染（其 L1/父摘要文本与正文原文会重复）；不再从渲染中排除。
      * 返回 { days, upperUsed }：
      *   days: [{dayKey, label, count, entries, locations, level, text, endKey, dropped}]
      *     level 0=原文，1=天摘要，≥2=上层合并，dropped=true=已丢弃。
@@ -836,10 +863,13 @@ ${newCharacterCardTemplate}
                 d.locationCounts[loc] = (d.locationCounts[loc] || 0) + 1;
             }
         }
-        // 完全落在中段内的天（才允许折叠/参与上层合并）
+        // 完全未被正文楼层覆盖的天（才允许折叠/参与上层合并）：
+        // midEntries 为全量条目，d.count 即该天全量计数；midDayCounts 只计未被
+        // 正文覆盖的条目，两者相等才表示该天完整落在"可折叠区"内
         const fullyInside = new Set();
         for (const d of days) {
-            if ((fullDayCounts.get(d.dayKey) || 0) === d.count) fullyInside.add(d.dayKey);
+            if ((fullDayCounts.get(d.dayKey) || 0) === d.count
+                && (midDayCounts.get(d.dayKey) || 0) === d.count) fullyInside.add(d.dayKey);
         }
         const l1ByDay = new Map();
         if (hier && Array.isArray(hier.days)) {
@@ -975,7 +1005,9 @@ ${newCharacterCardTemplate}
                 .map(item => {
                     if (!item || !item.mes) return '';
                     covered += item.messageCount || 0;
-                    return item.mes;
+                    // 拼接前剥离 NEW_STORY_DATA 原始块：内容已并入历程/角色卡，
+                    // 其历程条目回归中段渲染（不再被正文原文覆盖）
+                    return stripStoryDataBlocks(item.mes);
                 })
                 .join('\n');
             return { text, covered };
@@ -984,11 +1016,11 @@ ${newCharacterCardTemplate}
         let tailText = initialTail.text;
         let tailCovered = initialTail.covered;
 
-        // --- 历程拆分：maxDay 从完整历程计算；正文覆盖的尾部条目从中段排除 ---
+        // --- 历程拆分：正文已剥离 NEW_STORY_DATA 块（见 buildTail），其楼层条目不再被
+        // 正文原文覆盖，全部历程条目回归中段渲染（天数/时间段连续性保留）；
+        // tailCovered 保留作折叠守卫计数（被正文楼层覆盖的天永不折叠/合并） ---
         const fullJourney = Array.isArray(historyData.故事历程) ? historyData.故事历程 : [];
-        let midEntries = tailCovered > 0
-            ? fullJourney.slice(0, Math.max(0, fullJourney.length - tailCovered))
-            : [...fullJourney];
+        const midEntries = [...fullJourney];
         const midMaxDay = computeMaxDay(fullJourney);
         delete historyData.故事历程;
 
@@ -1000,7 +1032,7 @@ ${newCharacterCardTemplate}
         const overheadTokens = await getTokenCountAsync(getCharPrompt({ 前文: '' }, {}));
         const contentLimit = Math.max(1, tokenLimit - overheadTokens);
 
-        let fullMidMarkdown = renderJourneyMarkdown(midEntries, midMaxDay);
+        const fullMidMarkdown = renderJourneyMarkdown(midEntries, midMaxDay);
         const fullTokens = await getTokenCountAsync(joinNonEmpty([fullMidMarkdown, tailText]) + charJson);
 
         // 分层折叠由预算自然决定：全量装得下 → 零压缩；装不下 → 从最旧侧折叠。
@@ -1019,32 +1051,32 @@ ${newCharacterCardTemplate}
         let midMarkdown = fullMidMarkdown;
 
         if (hierWillActivate && runFold && midEntries.length > 0) {
-            // 正文硬上限：正文+角色卡超 contentLimit 时从最旧整条 assistant 消息丢弃，
-            // 其历程条目回归中段（仍可被折叠覆盖）
+            // 正文硬上限：正文+角色卡超 contentLimit 时从最旧整条 assistant 消息丢弃；
+            // 历程条目已全量在中段，丢弃只减少正文原文与守卫计数 tailCovered
             let tailTok = await getTokenCountAsync(tailText + charJson);
             while (tailTok > contentLimit && tailPos < assistantIdxArr.length - 1) {
                 tailPos++;
                 const t = buildTail(tailPos);
                 tailText = t.text;
                 tailCovered = t.covered;
-                midEntries = tailCovered > 0
-                    ? fullJourney.slice(0, Math.max(0, fullJourney.length - tailCovered))
-                    : [...fullJourney];
-                fullMidMarkdown = renderJourneyMarkdown(midEntries, midMaxDay);
                 tailTok = await getTokenCountAsync(tailText + charJson);
             }
             if (tailTok > contentLimit) {
                 console.warn(`[Chat History Optimization] 正文+角色卡（${tailTok}）超出内容预算（${contentLimit}）且无可丢弃消息，最终将超 tokenLimit，请调大 tokenLimit 或调小 keepCount`);
             }
             const midBudget = Math.max(0, contentLimit - tailTok);
-            // 全历程/中段按天计数：判定"完全落在中段内"的天（部分被正文覆盖的天永不折叠）
+            // 按天计数：fullDayCounts 全量；midDayCounts 只计未被正文楼层覆盖的条目
+            // （折叠守卫——被正文覆盖的天永不折叠/参与上层合并，防其摘要文本与正文原文重复）
             const fullDayCounts = new Map();
             for (const e of fullJourney) {
                 const dk = dayKeyOf(e);
                 fullDayCounts.set(dk, (fullDayCounts.get(dk) || 0) + 1);
             }
+            const uncoveredEntries = tailCovered > 0
+                ? fullJourney.slice(0, Math.max(0, fullJourney.length - tailCovered))
+                : fullJourney;
             const midDayCounts = new Map();
-            for (const e of midEntries) {
+            for (const e of uncoveredEntries) {
                 const dk = dayKeyOf(e);
                 midDayCounts.set(dk, (midDayCounts.get(dk) || 0) + 1);
             }
