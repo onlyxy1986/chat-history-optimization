@@ -1,6 +1,9 @@
 // ============================================================================
 // chat-optimization-v2 settings store.
 // Settings live in extension_settings["chat-optimization-v2"].
+// 角色卡 JSON 模板（characterPrompt）另有 per-chat 覆盖档（chat_metadata，见下方
+// CHARACTER_TEMPLATE_METADATA_KEY 区段）：引擎/追踪/UI 统一经 getCharacterPrompt()
+// 取生效文本，UI 经 scope 访问器读写使用范围。
 // ============================================================================
 (function () {
     'use strict';
@@ -118,11 +121,87 @@
         saveSettingsDebounced();
     }
 
+    // ------------------------------------------------------------------
+    // 角色卡 JSON 模板 per-chat 覆盖（v2.29.0）。
+    // 存 chat_metadata[CHARACTER_TEMPLATE_METADATA_KEY]，随聊天文件持久化：
+    // { scope: 'global' | 'chat', template: '<覆盖模板文本>' }
+    // - scope='chat' 且 template 非空 → 本聊天用 template，否则回退全局设置；
+    // - scope='global' → 用全局设置，template 仍保留（切回 chat 不丢失自定义）。
+    // ------------------------------------------------------------------
+
+    const CHARACTER_TEMPLATE_METADATA_KEY = 'chat-optimization-v2-character';
+
+    function getChatMetadata() {
+        const meta = NS.bridge && typeof NS.bridge.getChatMetadata === 'function' ? NS.bridge.getChatMetadata() : null;
+        if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+        return meta;
+    }
+
+    // 原样读取本聊天的模板存档（不做回退处理）；无存档/形状非法/chat_metadata
+    // 不可用返回 null。UI 按存档 scope 显示下拉与 textarea 内容。
+    function getCharacterTemplateStore() {
+        const meta = getChatMetadata();
+        if (!meta) return null;
+        const raw = meta[CHARACTER_TEMPLATE_METADATA_KEY];
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        return {
+            scope: raw.scope === 'chat' ? 'chat' : 'global',
+            template: typeof raw.template === 'string' ? raw.template : '',
+        };
+    }
+
+    // 当前生效的角色卡模板文本：per-chat 覆盖优先，回退全局设置。
+    // scope='chat' 但 template 为空（清空编辑的瞬态）也回退全局——引擎不因
+    // 半成品模板断链，UI 徽章仍按 textarea 实际内容提示无效。
+    function getCharacterPrompt() {
+        const store = getCharacterTemplateStore();
+        if (store && store.scope === 'chat' && store.template !== '') return store.template;
+        return get('characterPrompt');
+    }
+
+    // 当前生效范围（UI 下拉显示）：以存档 scope 为准，不因 template 空而回跳。
+    function getCharacterPromptScope() {
+        const store = getCharacterTemplateStore();
+        return store && store.scope === 'chat' ? 'chat' : 'global';
+    }
+
+    // 切换使用范围。切到 'chat' 且尚无覆盖文本时以当前生效模板（即全局值）初始化，
+    // 用户从全局模板出发做本聊天定制；切回 'global' 保留 template 不删（来回切不丢数据）。
+    // 返回切换后应显示的模板文本；chat_metadata 不可用（无聊天打开等）返回 null，
+    // 调用方回滚 UI 选择。
+    function setCharacterPromptScope(scope) {
+        const meta = getChatMetadata();
+        if (!meta) return null;
+        const next = scope === 'chat' ? 'chat' : 'global';
+        const prev = getCharacterTemplateStore() || { scope: 'global', template: '' };
+        const template = next === 'chat' && prev.template === '' ? getCharacterPrompt() : prev.template;
+        meta[CHARACTER_TEMPLATE_METADATA_KEY] = { scope: next, template };
+        if (typeof NS.bridge.saveMetadataDebounced === 'function') NS.bridge.saveMetadataDebounced();
+        return next === 'chat' ? template : get('characterPrompt');
+    }
+
+    // 保存本聊天的角色卡模板覆盖（UI 使用范围为「当前聊天」时逐字输入调用）。
+    // 返回是否成功；chat_metadata 不可用时 false，调用方可提示后回滚。
+    function setCharacterPromptChat(template) {
+        const meta = getChatMetadata();
+        if (!meta) return false;
+        const text = typeof template === 'string' ? template : String(template == null ? '' : template);
+        meta[CHARACTER_TEMPLATE_METADATA_KEY] = { scope: 'chat', template: text };
+        if (typeof NS.bridge.saveMetadataDebounced === 'function') NS.bridge.saveMetadataDebounced();
+        return true;
+    }
+
     NS.Settings = Object.freeze({
         EXTENSION_NAME,
         defaultSettings,
         getSettings,
         get,
         set,
+        CHARACTER_TEMPLATE_METADATA_KEY,
+        getCharacterTemplateStore,
+        getCharacterPrompt,
+        getCharacterPromptScope,
+        setCharacterPromptScope,
+        setCharacterPromptChat,
     });
 })();

@@ -290,4 +290,31 @@ function sleep(ms) {
     check('L: 楼层5基线含楼层1+3合并状态', promptL5.indexOf('"地点": "地点2"') !== -1, promptL5.slice(0, 400));
     check('L: 楼层5基线不含自身状态', promptL5.indexOf('"地点": "地点3"') === -1, promptL5);
     check('L: 基线只改 LLM 输入，槽位仍按楼层输出', fetchCallCount === 3, fetchCallCount);
+
+    // 场景 M（模板使用范围，v2.29.0）：可变模版解析取 per-chat 覆盖模板，
+    // 切回全局后回退全局模板（角色状态追踪与装配共用同一解析入口）
+    buildChat3();
+    NS.bridge.extensionSettings['chat-optimization-v2'] = baseSettings({ characterPrompt: TRACK_CHARACTER_PROMPT });
+    const PER_CHAT_TRACK_TEMPLATE = `{
+    "{{角色名}}": {
+        "角色设定": { "角色名": "{{角色名}}" },
+        "当前状态": { // <可变>
+            "地点": "{{地点}}",
+            "穿着": "{{穿着}}",
+            "心情": "{{心情}}"
+        }
+    }
+}`;
+    metadata[NS.Settings.CHARACTER_TEMPLATE_METADATA_KEY] = { scope: 'chat', template: PER_CHAT_TRACK_TEMPLATE };
+    const varInfoM = NS.RoleTrack.getVariableInfo();
+    const subM = varInfoM.variableTemplate && varInfoM.variableTemplate['{{角色名}}'] && varInfoM.variableTemplate['{{角色名}}']['当前状态'];
+    check('M: 可变模版取 per-chat 覆盖（新增心情）', varInfoM.hasVariable === true
+        && !!(subM && subM['心情']), varInfoM.variableTemplate);
+    check('M: 覆盖模板文本进入可变模版', !!(varInfoM.variableTemplateText && varInfoM.variableTemplateText.includes('心情')), varInfoM.variableTemplateText);
+    metadata[NS.Settings.CHARACTER_TEMPLATE_METADATA_KEY] = { scope: 'global', template: PER_CHAT_TRACK_TEMPLATE };
+    const varInfoM2 = NS.RoleTrack.getVariableInfo();
+    const subM2 = varInfoM2.variableTemplate && varInfoM2.variableTemplate['{{角色名}}'] && varInfoM2.variableTemplate['{{角色名}}']['当前状态'];
+    check('M: 切回全局回退全局模板（无心情）', varInfoM2.hasVariable === true
+        && !!(subM2 && subM2['地点'] && subM2['穿着']) && !subM2['心情'], varInfoM2.variableTemplate);
+    delete metadata[NS.Settings.CHARACTER_TEMPLATE_METADATA_KEY];
 })().catch(e => { console.error('TEST ERROR', e); process.exit(1); });

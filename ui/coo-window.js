@@ -241,7 +241,7 @@
         return section;
     }
 
-    function createTemplateBlock(title, field, rows, grow) {
+    function createTemplateBlock(title, field, rows, grow, options) {
         const block = document.createElement('div');
         block.className = 'coo-template-block';
         if (grow) block.style.flexGrow = String(grow);
@@ -256,6 +256,26 @@
         reset.title = `重置${title}`;
         head.append(badge, reset);
         block.appendChild(head);
+
+        // 可选「使用范围」行（当前仅角色卡模板用）：select 决定编辑/保存目标
+        // （全局 extension_settings 或当前聊天 chat_metadata 覆盖档）。
+        if (options && options.scope && options.scope.field) {
+            const scopeRow = document.createElement('div');
+            scopeRow.className = 'coo-template-scope-row';
+            scopeRow.appendChild(createText('span', 'coo-row-label', options.scope.label || '使用范围'));
+            const select = document.createElement('select');
+            select.className = 'coo-select';
+            select.dataset.cooField = options.scope.field;
+            select.setAttribute('aria-label', `${title}使用范围`);
+            for (const choice of options.scope.choices || []) {
+                const opt = document.createElement('option');
+                opt.value = choice.value;
+                opt.textContent = choice.label;
+                select.appendChild(opt);
+            }
+            scopeRow.appendChild(select);
+            block.appendChild(scopeRow);
+        }
 
         const textarea = document.createElement('textarea');
         textarea.className = 'coo-textarea';
@@ -400,7 +420,16 @@
         section.appendChild(createNumberRow('正文深度', '（保留的AI最后回复条数，拼接时剥离其中NEW_STORY_DATA块，其历程并入前文中段）', 'keepCount', { min: 0, max: 100, step: 1 }));
         section.appendChild(createNumberRow('Token 限制', '（超限时启用分层折叠注入）', 'tokenLimit', { min: 0, max: 2000000, step: 1024 }));
         section.appendChild(createTemplateBlock('故事历程 JSON 模板', 'historyPrompt', 14, 40));
-        section.appendChild(createTemplateBlock('角色卡 JSON 模板(属性注释中加入<可变>开启该属性的状态追踪)', 'characterPrompt', 10, 60));
+        section.appendChild(createTemplateBlock('角色卡 JSON 模板(属性注释中加入<可变>开启该属性的状态追踪)', 'characterPrompt', 10, 60, {
+            scope: {
+                label: '使用范围',
+                field: 'characterPromptScope',
+                choices: [
+                    { value: 'global', label: '全局（所有聊天共用）' },
+                    { value: 'chat', label: '当前聊天（随本聊天保存）' },
+                ],
+            },
+        }));
 
         const settings = Settings.getSettings();
         section.querySelector('[data-coo-field="extensionToggle"]').checked = Boolean(settings.extensionToggle);
@@ -408,7 +437,15 @@
         section.querySelector('[data-coo-field="keepCount"]').value = settings.keepCount;
         section.querySelector('[data-coo-field="tokenLimit"]').value = settings.tokenLimit;
         section.querySelector('[data-coo-field="historyPrompt"]').value = settings.historyPrompt;
-        section.querySelector('[data-coo-field="characterPrompt"]').value = settings.characterPrompt;
+        // 角色卡模板按生效范围填充：当前聊天 → 覆盖档原文（含编辑瞬态的空文本），
+        // 全局 → 全局设置值。
+        const charStore = Settings.getCharacterTemplateStore();
+        const charScope = charStore && charStore.scope === 'chat' ? 'chat' : 'global';
+        const charScopeSelect = section.querySelector('[data-coo-field="characterPromptScope"]');
+        if (charScopeSelect) charScopeSelect.value = charScope;
+        section.querySelector('[data-coo-field="characterPrompt"]').value = charScope === 'chat' && charStore
+            ? charStore.template
+            : settings.characterPrompt;
         updateValidityBadge(section, 'historyPrompt');
         updateValidityBadge(section, 'characterPrompt');
 
@@ -1510,10 +1547,32 @@
                     Settings.set('historyPrompt', event.target.value);
                     updateValidityBadge(workspace, 'historyPrompt');
                     break;
-                case 'characterPrompt':
-                    Settings.set('characterPrompt', event.target.value);
+                case 'characterPromptScope': {
+                    const nextScope = event.target.value === 'chat' ? 'chat' : 'global';
+                    const template = Settings.setCharacterPromptScope(nextScope);
+                    if (template === null) {
+                        // chat_metadata 不可用（无聊天打开等）：回滚选择
+                        event.target.value = 'global';
+                        console.warn('[Chat History Optimization] 当前没有可用的聊天，无法保存到当前聊天。');
+                    } else {
+                        const textarea = workspace.querySelector('[data-coo-field="characterPrompt"]');
+                        if (textarea) textarea.value = template;
+                        updateValidityBadge(workspace, 'characterPrompt');
+                    }
+                    break;
+                }
+                case 'characterPrompt': {
+                    // 编辑按「使用范围」写入：当前聊天 → chat_metadata 覆盖档，
+                    // 全局 → extension_settings（其他聊天的默认模板）。
+                    const scopeSelect = workspace.querySelector('[data-coo-field="characterPromptScope"]');
+                    if (scopeSelect && scopeSelect.value === 'chat') {
+                        Settings.setCharacterPromptChat(event.target.value);
+                    } else {
+                        Settings.set('characterPrompt', event.target.value);
+                    }
                     updateValidityBadge(workspace, 'characterPrompt');
                     break;
+                }
                 case 'roleTrackToggle':
                     Settings.set('roleTrackToggle', Boolean(event.target.checked));
                     break;
@@ -1660,7 +1719,18 @@
             const textarea = workspace.querySelector(`[data-coo-field="${field}"]`);
             if (!textarea) return;
             textarea.value = Settings.defaultSettings[field];
-            Settings.set(field, textarea.value);
+            if (field === 'characterPrompt') {
+                // 重置按「使用范围」写入：当前聊天 → 覆盖档置为默认模板；
+                // 全局 → 全局设置置为默认模板。
+                const scopeSelect = workspace.querySelector('[data-coo-field="characterPromptScope"]');
+                if (scopeSelect && scopeSelect.value === 'chat') {
+                    Settings.setCharacterPromptChat(textarea.value);
+                } else {
+                    Settings.set('characterPrompt', textarea.value);
+                }
+            } else {
+                Settings.set(field, textarea.value);
+            }
             if (field === 'hierDayPrompt' || field === 'hierMergePrompt' || field === 'subSummaryExtraParams') {
                 updateSubSummaryBadge(workspace);
             } else if (field === 'roleTrackPrompt' || field === 'roleTrackExtraParams') {
@@ -1876,7 +1946,23 @@
         if (NS.RoleTrack) NS.RoleTrack.onStatus(onRoleTrackStatusChanged);
         Engine.onParseFail(showParseFailBubble);
         watchConnectionProfiles(root);
+        watchChatSwitch(root);
         startExtensionEntryRetry();
+    }
+
+    // 切换/加载聊天后，基础设置 tab 的角色卡模板块需按新聊天的覆盖档刷新
+    // （其余 tab 在切换时本就整块重绘，全局设置项不随聊天变）。
+    function watchChatSwitch(root) {
+        const eventSource = NS.bridge && NS.bridge.eventSource;
+        const eventTypes = NS.bridge && NS.bridge.eventTypes;
+        if (!eventSource || !eventTypes) return;
+        const types = [eventTypes.CHAT_CHANGED, eventTypes.CHAT_LOADED].filter(t => typeof t === 'string');
+        const refresh = () => {
+            const shell = root.querySelector('.coo-shell');
+            if (!shell || shell.hidden || activeTabId !== 'settings') return;
+            renderActiveTab(shell);
+        };
+        for (const type of types) eventSource.on(type, refresh);
     }
 
     function watchConnectionProfiles(root) {

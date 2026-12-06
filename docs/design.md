@@ -1,6 +1,6 @@
 # Chat History Optimization (chat-optimization-v2) — 完整流程交接文档
 
-> 版本：v2.28.0（2026-12-04）
+> 版本：v2.29.0（2026-12-06）
 > 仓库：本目录是独立 git 仓库（嵌套在 SillyTavern 安装目录内），在此提交，不要提交到父仓库。
 > 无 package.json、无构建、无 lint。功能模块为浏览器端普通脚本。
 
@@ -25,7 +25,7 @@
 ├── index.js                   # 唯一 ESM 入口：bootstrap + bridge + 模块注入
 ├── core/
 │   ├── constant.js            # 可调常数集中定义（NS.Constants，每项附调整指导；须最先加载）
-│   ├── settings.js            # 设置存取（extension_settings["chat-optimization-v2"]）
+│   ├── settings.js            # 设置存取（extension_settings["chat-optimization-v2"]）+ 角色卡模板 per-chat 覆盖档（chat_metadata）
 │   ├── engine.js              # 核心引擎（纯逻辑无 DOM）：解析/合并/折叠装配/拦截器
 │   │   └── subsummary.js          # 分层摘要生成器（纯逻辑）：LLM 调用、chat_metadata 持久化、自动触发、后台补齐
 │   └── roletrack.js           # 角色状态追踪（纯逻辑）：模版解析、逐楼层 LLM 追踪、楼层 extra 持久化、顺序合并
@@ -169,6 +169,25 @@ chat[floor].extra["chat-optimization-v2-roletrack"] = {
 - `states` 为空对象表示"本楼层无角色状态变化"（有效结果，避免重复消耗 LLM）；无历程的楼层不建槽位。
 - 输出截断：单楼层最多 `ROLETRACK_TRACKS_MAX_PER_FLOOR`（默认 10）个角色，超长按返回顺序保留前 N 项。
 
+### 4.6 角色卡模板使用范围（v2.29.0）
+
+```js
+chat_metadata["chat-optimization-v2-character"] = {
+    scope: "global" | "chat",   // 本聊天的使用范围
+    template: "<本聊天的角色卡 JSON 模板覆盖文本>"
+}
+```
+
+- **生效规则**：`scope === 'chat'` 且 `template` 非空 → 本聊天用 `template`，否则回退全局设置 `characterPrompt`；`scope='chat'` 但 `template` 为空（清空编辑的瞬态）也回退全局，引擎不因半成品模板断链。引擎/追踪/UI 统一经 `Settings.getCharacterPrompt()` 取生效文本——`getCharPrompt` 注入模板、`mergeDataInfo` 新键校验（checkPath）、`RoleTrack.getVariableInfo` 可变模版解析、`getMergedStates`/`applyToCharacterData` 形状校验全部同源，不存在各读各的。
+- **scope='global'**：用全局设置，`template` 仍保留不删（切回 chat 不丢自定义）；覆盖档随聊天文件持久化（`saveMetadataDebounced`）。
+- UI（基础设置 tab 角色卡模板块的「使用范围」select）：
+  - 切到「当前聊天」且尚无覆盖文本 → 以当前生效（全局）模板初始化存档，用户从全局模板出发做本聊天定制；之后 textarea 逐字输入写 `setCharacterPromptChat`（scope 恒为 chat）。
+  - 切回「全局」→ 存档 scope 置 global，textarea 换显全局设置值；编辑写回 `extension_settings`。
+  - 重置按钮按当前范围写入：chat → 覆盖档置为出厂默认模板；global → 全局设置置为出厂默认模板。
+  - chat_metadata 不可用（无聊天打开等，`setCharacterPromptScope` 返回 null）→ UI 回滚选择并 console.warn。
+- **追踪联动**：角色状态追踪的可变模版哈希（`th`）基于生效模板文本，切换范围/改覆盖文本即标脏相关楼层追踪（UI 显示"已过期"），语义与全局模板变更一致。
+- 存档形状非法（缺 scope/非字符串 template）按 `scope='global'` + 空 template 处理，不迁移。
+
 ---
 
 ## 5. 核心流程：生成拦截器（最重要）
@@ -194,7 +213,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 
 ### 5.2 buildPromptData 逐步骤
 
-1. **模板解析**：`parseTemplate(historyPrompt)`；`roleCardToggle` 开时还需 `parseTemplate(characterPrompt)`。解析失败仅 console.error，不中断（生成可能异常，UI 基础设置 tab 模板块有有效性徽章）。
+1. **模板解析**：`parseTemplate(historyPrompt)`；`roleCardToggle` 开时还需 `parseTemplate(Settings.getCharacterPrompt())`（生效文本：per-chat 覆盖优先，见 §4.6）。解析失败仅 console.error，不中断（生成可能异常，UI 基础设置 tab 模板块有有效性徽章）。
 2. **mergeDataInfo**：遍历楼层 1..n 的 assistant 消息，提取每层 `NEW_HISTORY`/`NEW_CHARACTER_CARD`，用 `deepMerge` 累积成全局 `historyData`（含 `故事历程` 数组）与 `characterData`（角色名→角色卡）。同时：
    - 每层写入 `item.messageCount = historyObj.故事历程.length`（该层贡献的历程条数，供折叠守卫计数——正文楼层的条目虽回归中段，其天不参与折叠/合并）；
     - 任何一层缺块/解析失败 → `failedFloors.push(j)`，并记录 `failedDetails` 原因（见 §4.2）。
@@ -232,7 +251,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 **在回复最末尾必须生成当前正文的NEW_STORY_DATA信息...**
 <NEW_STORY_DATA>
 <NEW_HISTORY>{historyPrompt 模板}</NEW_HISTORY>
-<NEW_CHARACTER_CARD>{characterPrompt 模板（发送前删除 <可变> 标记文本，其余注释保留）}</NEW_CHARACTER_CARD>
+<NEW_CHARACTER_CARD>{生效 characterPrompt 模板（per-chat 覆盖优先，见 §4.6；发送前删除 <可变> 标记文本，其余注释保留）}</NEW_CHARACTER_CARD>
 </NEW_STORY_DATA>
 ```
 
@@ -287,7 +306,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 
 ### 9.1 可变状态模版
 
-- `extractVariablePaths` 按行解析角色卡模板原文：属性行 `//` 注释含 `<可变>` 即标记该行全部属性键；`{`/`[` 计数维护对象栈（要求模板保持一行一属性的 pretty 格式，与默认模板一致）。
+- `extractVariablePaths` 按行解析角色卡模板原文：属性行 `//` 注释含 `<可变>` 即标记该行全部属性键；`{`/`[` 计数维护对象栈（要求模板保持一行一属性的 pretty 格式，与默认模板一致）。模板原文取 `Settings.getCharacterPrompt()` 生效文本（per-chat 覆盖优先，见 §4.6），追踪与装配同源。
 - 父级标记覆盖整棵子树：`"当前状态": { // <可变>` 下全部子属性自动为可变，无需逐行标记。
 - `getVariableInfo` 用标记路径集过滤 `parseTemplate` 后的模板对象：可变路径（含祖先被标记）整体保留，其余分支只保留通向可变后代的骨架；无标记/模板非法时 `hasVariable=false`，追踪拒绝生成并提示去基础设置 tab 标记。同时 `buildVariableTemplateText` 按同样口径过滤原始文本行，生成保留原树对应行注释的可变状态模版文本（根骨架/可变子树内纯注释行保留，其余丢弃；保留行统一删除 `<可变>` 标记文本后原样输出）。
 - `{{可变状态模版}}` 占位符填入的是上述保留注释的文本（已删 `<可变>`，无文本时回退对象 JSON）；`h` 哈希同样基于该文本，模板注释变更即标脏。`getCharPrompt` 发送原角色卡模板时同样删除 `<可变>` 标记文本（其余注释保留），避免模型误解。
@@ -372,7 +391,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 
 ### 11.2 各 tab 要点
 
-- **基础设置**：extensionToggle / roleCardToggle / keepCount / tokenLimit + 故事历程/角色卡 JSON 模板块（textarea + JSON 有效性徽章 + 重置按钮回 `Settings.defaultSettings`；v2.25.0 起由模板 tab 并入，角色卡模板块标题为「角色卡 JSON 模板(属性注释中加入<可变>开启该属性的状态追踪)」）。
+- **基础设置**：extensionToggle / roleCardToggle / keepCount / tokenLimit + 故事历程/角色卡 JSON 模板块（textarea + JSON 有效性徽章 + 重置按钮回 `Settings.defaultSettings`；v2.25.0 起由模板 tab 并入，角色卡模板块标题为「角色卡 JSON 模板(属性注释中加入<可变>开启该属性的状态追踪)」）。角色卡模板块 v2.29.0 起新增「使用范围」select（全局/当前聊天，存取见 §4.6）：textarea 编辑与重置按钮按所选范围写入 extension_settings 或 chat_metadata 覆盖档，切到「当前聊天」无覆盖时以全局模板初始化；切换聊天（CHAT_CHANGED/CHAT_LOADED）且基础设置 tab 打开时整块重绘（`watchChatSwitch`），模板块随新聊天的覆盖档刷新，其余 tab 本就在切换时整块重绘不受影响。
 - **分层摘要**（v2.25.0 起为纯设置页）：开关、连接方式 select（fetch/profile 互斥禁用对应输入区）、profile 下拉（`getProfileOptions` 过滤 CC 类型）、baseUrl/apiKey/password/model/temperature/maxTokens/concurrency/timeout、合并扇入 hierFanin、三模板 textarea（profile 附加参数 JSON 徽章 + `{{当天历程}}` / `{{子摘要列表}}` 徽章）。生成状态行、层级统计行、补齐缺失 / 强制重建全部 / 擦除全部按钮与摘要结果展示全部移至「故事历程」tab。配置类错误（未配置连接/模板无效/附加参数非法 JSON）记 `noRetry`，失败即停不再重试。
   - profile 下拉监听 `CONNECTION_PROFILE_LOADED/CREATED/UPDATED/DELETED` 事件刷新；已保存 id 失效时自动清空设置。
 - **角色查看**：角色下拉（活跃角色标 `<活跃角色>`）+ `buildRoleTree` 递归树渲染。
@@ -404,7 +423,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 | `keepCount` | 3 | 正文保留的 assistant 回复条数（拼接时剥离 NEW_STORY_DATA 块，其历程并入前文中段） |
 | `tokenLimit` | 51200 | prompt token 上限（v2.9.1 起先扣除模板/包装开销再分配内容预算，保证最终 tokenCount ≤ 该值） |
 | `historyPrompt` | （中文 JSON 模板） | NEW_HISTORY 模板，产品数据 |
-| `characterPrompt` | （中文 JSON 模板） | NEW_CHARACTER_CARD 模板，产品数据 |
+| `characterPrompt` | （中文 JSON 模板） | NEW_CHARACTER_CARD 模板，产品数据；v2.29.0 起可被本聊天覆盖档取代（统一经 `Settings.getCharacterPrompt()` 解析，见 §4.6） |
 | `subSummaryToggle` | true | 分层摘要自动生成开关（手动生成不受限；键名沿用旧二级摘要开关） |
 | `subSummarySource` | 'fetch' | 'fetch' / 'profile' |
 | `subSummaryBaseUrl` / `ApiKey` / `Model` | '' | fetch 模式三项 |
@@ -460,6 +479,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 | fetch 与 profile 双连接方式 | fetch 简单但 Key 过浏览器+CORS 风险；profile 走 ST 服务端解密更安全（UI 文案已注明） |
 | 分层摘要状态节流 + 天分组重绘 | 300ms trailing throttle + 终态/单天完成时重绘天分组列表（天数少，成本低） |
 | UI 全 createElement + 事件委托 | AGENTS.md 硬约束；委托使 tab 每次重建 DOM 无需重绑 |
+| 角色卡模板支持全局/当前聊天双范围（v2.29.0） | 不同角色卡需要不同字段集：per-chat 覆盖档存 chat_metadata 随聊天走，全局默认留在 extension_settings；scope 显式存档（切回全局保留 template，来回切不丢数据）；引擎/追踪/UI 单一解析入口 `getCharacterPrompt()`，模板注入、新键校验、可变模版、形状校验全部同源 |
 | 菜单项 500ms×30 重试 | ST 扩展菜单 DOM 就绪时机不定 |
 
 ---
@@ -492,7 +512,7 @@ node test/smoke-hybrid-recall.cjs
 
 - mock `window/document/navigator` + `NS.bridge`（假 `getTokenCountAsync` = 长度/1.5 且计数 `tokenCallCount`，与 `EST_CHARS_PER_TOKEN` 同口径；`chat_metadata` 内存对象；最小事件总线 `eventSource` + `fireEvent` 触发器；全局 `fetch` 桩按模板类型回确定性纯文本摘要并计数 `fetchCallCount`），用 `(0,eval)` 按加载序注入 `constant/settings/engine/subsummary` 四个模块。
 - 额外 mock：`Engine.onParseFail` 订阅间谍（验证解析失败气泡广播）。
-- 构造多天假聊天（默认一楼层一条，B/C 场景每天 3 条），跑 15 个确定性场景（预算相对全量动态校准）：A/B/C/D/E/F/G/G2 见下；I（删楼层 L1 不误伤）/J（整组合并 + fanin 切换）/L（封天）/K（断层跨洞父）/H（profile 附加参数透传）见代码；
+- 构造多天假聊天（默认一楼层一条，B/C 场景每天 3 条），跑 16 个确定性场景（预算相对全量动态校准）：A/B/C/D/E/F/G/G2 见下；I（删楼层 L1 不误伤）/J（整组合并 + fanin 切换）/L（封天）/K（断层跨洞父）/H（profile 附加参数透传）/M（正文剥离）/N（角色卡模板使用范围）见代码；
   - **A**（零压缩）：token 充足 → 不触发折叠，chat 压成 1 条，前文含全部原文。
   - **B**（折叠旧天）：收紧预算 → 最旧天折叠为 L1（伪条目 `# 第X天|全天|` 与原文同形），中段最新天保持原文；装配过程 fetch 计数为 0（发送永不等待）；天为原子单位。
   - **C**（上层合并）：20 天 fanin 3 → 生成 6 个 L2；深压预算 → 从最旧侧压实（L2→L3 逐层上升），实际渲染槽位从旧到新层级非递增（高层离尾远），跨天伪条目含 `|多日|`，最终不超限。
@@ -502,6 +522,7 @@ node test/smoke-hybrid-recall.cjs
   - **G**（解析失败气泡总线，事件驱动）：某楼层 NEW_STORY_DATA 块 JSON 损坏 → `MESSAGE_RECEIVED` 事件触发引擎检查，经 `onParseFail` 广播该楼层与原因；同内容再次到达不重复广播（历史失败不触发）。
   - **G2**（编辑修复/再损坏）：修复楼层后 `MESSAGE_EDITED` 不再广播且失败基线清空；再次损坏则重新广播（修复后重新损坏可再提示）。
   - **M**（正文剥离 NEW_STORY_DATA，v2.28.0）：keepCount 内楼层的原始块（含截断生成的未闭合尾块）不出现在最终消息；其历程条目回归中段 markdown（含当前天详细格式头 `# 第N天|`）；楼层原文其余部分保留；经 `refreshStats` 路径校验 ST chat 楼层数据不被修改。A/B 场景另断言原始块已剥离、被正文覆盖的天不折叠且条目在中段。
+  - **N**（角色卡模板使用范围，v2.29.0）：metadata 覆盖档 `scope='chat'` → `getCharacterPrompt()`/`getCharacterPromptScope()` 取覆盖、装配消息注入覆盖模板且不含全局默认字段；`scope='global'` → 回退全局且覆盖文本保留；`setCharacterPromptScope('chat')` 无覆盖时以全局模板初始化存档，`setCharacterPromptChat` 保存后立即生效。
 - 改折叠装配/层级生成逻辑后**必须跑此测试**；新增场景往 `check` 里加。
 
 ### 15.1.1 角色状态追踪冒烟测试
@@ -511,7 +532,7 @@ node test/smoke-roletrack.cjs
 ```
 
 - 同 `15.1` 的 mock 口径另加：`saveChatDebounced` 计数；全局 `fetch` 桩按调用顺序返回 `{"爱丽丝":{"当前状态":{"地点":"地点N"}}}`（code fence 包裹，验证输出解析与顺序合并），并记录末次 prompt（验证 `{{角色列表}}` 为完整角色卡 + 合成后的最终状态基线）；用 `(0,eval)` 按加载序注入 `constant/settings/engine/subsummary/roletrack` 五个模块。
-- 12 个场景：
+- 13 个场景：
   - **A**（模版解析）：默认模板检出唯一可变叶 `{{角色名}}.职业`、不可变字段剔除；另用显式模板覆盖父级 `<可变>` 整子树保留（`当前状态` 地点/穿着）与静态分支剔除。**C–K** 用该显式模板（不依赖默认值）。
   - **B**（无标记）：去掉 `<可变>` 后 `hasVariable=false`。
   - **C**（逐楼层追踪）：3 楼层 `generateMissing` 成功 3 次、extra 落盘、`getCoverage` 全有效、prompt 中角色列表含完整角色卡字段。
@@ -524,6 +545,7 @@ node test/smoke-roletrack.cjs
   - **J**（擦除）：清空 3 楼层后全缺失。
   - **K**（端到端）：`replaceChatHistoryWithDetailsV2` 装配出的发送消息含合并后状态。
   - **L**（生成基线）：逐楼层 `generateForFloor` 串行生成，末次 prompt 中 `{{角色列表}}` 的角色卡为“本楼层之前追踪状态合成后的最终状态”（楼层 3 基线=地点 1、楼层 5 基线=地点 2；首楼层为原始卡值，且不含本楼层/后续楼层状态）。
+  - **M**（模板使用范围，v2.29.0）：metadata 覆盖档 `scope='chat'`（在全局模板的 `当前状态` 子树内新增 `心情` 属性）→ `getVariableInfo` 可变模版/模版文本取覆盖（含心情）；`scope='global'` → 回退全局模板（地点/穿着、无心情）。追踪与装配共用同一解析入口 `Settings.getCharacterPrompt()`。
 - 改追踪/合并逻辑后**必须跑此测试**；改折叠/层级逻辑后仍跑 `15.1`。
 
 ### 15.2 浏览器手工验证清单
@@ -536,6 +558,7 @@ node test/smoke-roletrack.cjs
 5. 编辑某旧楼层消息 → 仅该天 L1 失效（故事 tab 该天显示未生成），其余天摘要保留；后台自动重建。
 6. 配置不允许 CORS 的 API → 状态行 + console 明确报错，metadata 不被污染。
 7. （v2.11.1）解析失败气泡时机：让某次回复的 `<NEW_STORY_DATA>` JSON 损坏 → **回复到达即**弹出红色气泡（无需再发一条消息）；手动编辑修复该楼层后气泡不再出现、侧栏失败楼层消失；再次编辑弄坏 → 重新弹出；删除消息/切换聊天不产生误报气泡。
+8. （v2.29.0）基础设置 tab 角色卡模板块切「使用范围」为「当前聊天」→ textarea 以全局模板初始化，编辑/重置后另开聊天确认不影响其他聊天（发送预览与角色状态的可变模版均取本聊天覆盖）；切回「全局」→ 发送预览回退全局模板、覆盖文本保留（再切回「当前聊天」恢复）；切换聊天后窗口内（基础设置 tab 打开时）模板块随新聊天刷新。
 
 ---
 
@@ -543,6 +566,7 @@ node test/smoke-roletrack.cjs
 
 | 版本 | 内容 |
 |---|---|
+| 2.29.0 | **角色卡 JSON 模板使用范围（全局/当前聊天）**：新增 per-chat 覆盖档 `chat_metadata["chat-optimization-v2-character"] = {scope: 'global'\|'chat', template}`（`scope='chat'` 且 `template` 非空 → 本聊天生效覆盖，否则回退全局 `characterPrompt`；`scope='global'` 保留 `template` 不删，来回切不丢数据；存档形状非法按 global+空处理）。引擎/角色状态追踪/UI 统一改经 `Settings.getCharacterPrompt()` 取生效文本（`getCharPrompt` 模板注入、`mergeDataInfo` checkPath 新键校验、`getVariableInfo` 可变模版解析、`getMergedStates`/`applyToCharacterData` 形状校验全部同源），新增 scope 访问器 `getCharacterTemplateStore/getCharacterPromptScope/setCharacterPromptScope/setCharacterPromptChat`（写档 `saveMetadataDebounced`；`setCharacterPromptScope('chat')` 无覆盖时以全局模板初始化；chat_metadata 不可用返回 null/false 供 UI 回滚）。UI 基础设置 tab 角色卡模板块新增「使用范围」select（当前聊天编辑/重置写 chat_metadata，全局编辑/重置写 extension_settings；切到当前聊天无覆盖即初始化；CHAT_CHANGED/CHAT_LOADED 且基础设置 tab 打开时整块重绘随新聊天刷新）；可变模版哈希 `th` 基于生效文本，切换范围即标脏相关楼层追踪。冒烟测试新增 hybrid N 场景（覆盖优先/回退/初始化/立即生效）与 roletrack M 场景（可变模版取覆盖） |
 | 2.28.0 | **正文拼接剥离 NEW_STORY_DATA 块**：keepCount 内楼层原文拼进正文时逐条剥离 `<NEW_STORY_DATA>…</NEW_STORY_DATA>` 原始块（含截断生成的未闭合尾块；`stripStoryDataBlocks`，temper 正则与解析同族、纯函数不改写楼层数据）——块内容已由 `mergeDataInfo` 并入全局历程/角色卡，原样保留与中段重复且耗 token。连带语义修正：正文楼层的历程条目不再视为「已被正文原文覆盖」，全部历程条目回归中段 markdown（`midEntries = fullJourney`，天数/时间段连续性信号保留，当前天照常详细格式）；`tailCovered` 降级为折叠守卫计数（`midDayCounts` 只计未被覆盖条目；被正文楼层覆盖的天永不折叠/参与上层合并，保持 L0——防其摘要文本与正文原文重复；`fullyInside`/`spanFullyInside` 判定口径不变）；正文硬上限丢弃最旧楼层时不再重算中段（条目本就全量在中段）。UI「正文深度」提示注明剥离行为；冒烟测试 A/B 增加剥离与守卫断言、新增 M 场景（剥离 + 未闭合尾块 + 条目回归中段 + 不改 ST chat） |
 | 2.27.0 | **故事历程 tab 完整楼层时间线**：被上层合并吞掉的天（`stats.hier.days[].mergedInto` 非空）不再从列表隐藏——所有天与其楼层卡片均展示，楼层序号不再出现断层；被合并的天头部显示「已并入 Lx:… 合并摘要」标注（新增 `.coo-story-merged` 徽章样式，替代原层级徽章），天摘要块与生成按钮保留；删除 `orphanOnly` 隐藏判定（改为无条件渲染所有天分组） |
 | 2.26.0 | **角色状态追踪生成基线修复**：单楼层生成（`runOne`）发 LLM 前，`{{角色列表}}` 的角色卡原为 `Engine.getKnownRoleCards()` 的原始卡（未含任何追踪状态），LLM 按角色卡原始值推断变化；现改为先经 `applyToCharacterData(roleCards, null, floor)` 把本楼层之前各楼层追踪状态合成后的最终状态（`getMergedStates(chatRef, maxFloor)` 新增可选排他上界 `maxFloor`，只合并 < 本楼层的存档）按最终装配同口径（后楼层赢、未知键跳过）覆盖到角色卡可变子树——LLM 基于“本楼层之前的当前最终状态”推断；本楼层自身存档与后续楼层不参与基线（避免自我引用与未来信息泄漏），clone 后合并不动全集快照，基线合并失败回退原始卡；最终装配路径（`buildPromptData` 全楼层合并）行为不变；冒烟测试新增 L 场景（逐楼层生成 prompt 基线断言） |

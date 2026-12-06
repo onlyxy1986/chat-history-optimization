@@ -390,7 +390,7 @@
     // 同一子树的保留注释文本（发送给 LLM 用，已删除 <可变> 标记）。
     function getVariableInfo() {
         const EngineRef = NS.Engine;
-        const raw = Settings.get('characterPrompt');
+        const raw = Settings.getCharacterPrompt();
         const rawText = typeof raw === 'string' ? raw : '';
         const template = EngineRef && typeof EngineRef.parseTemplate === 'function'
             ? EngineRef.parseTemplate(rawText)
@@ -420,7 +420,7 @@
     function getVariableInfoCached() {
         let rawText = '';
         try {
-            const raw = Settings.get('characterPrompt');
+            const raw = Settings.getCharacterPrompt();
             rawText = typeof raw === 'string' ? raw : '';
         } catch (e) {
             rawText = '';
@@ -1248,7 +1248,7 @@
         const chat = chatRef || getChat();
         if (!chat || !Array.isArray(chat)) return acc;
         const EngineRef = NS.Engine;
-        const raw = Settings.get('characterPrompt');
+        const raw = Settings.getCharacterPrompt();
         const characterTemplate = EngineRef && typeof EngineRef.parseTemplate === 'function'
             ? EngineRef.parseTemplate(typeof raw === 'string' ? raw : '')
             : null;
@@ -1283,7 +1283,7 @@
         const roles = states ? Object.keys(states) : [];
         if (roles.length === 0) return characterData;
         const EngineRef = NS.Engine;
-        const raw = Settings.get('characterPrompt');
+        const raw = Settings.getCharacterPrompt();
         const characterTemplate = EngineRef && typeof EngineRef.parseTemplate === 'function'
             ? EngineRef.parseTemplate(typeof raw === 'string' ? raw : '')
             : null;

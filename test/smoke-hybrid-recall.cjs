@@ -418,4 +418,27 @@ async function measureFullTokens() {
     check('H: 非法 JSON 生成失败且不重试', resH2 && resH2.failed > 0 && resH2.done === 0, resH2);
     delete NS.bridge.extensionSettings.connectionManager;
     delete NS.bridge.connectionManagerRequest;
+
+    // 场景 N（角色卡模板使用范围，v2.29.0）：per-chat 覆盖优先于全局；
+    // 切回全局即回退全局模板且覆盖文本保留；切到当前聊天无覆盖时以全局模板初始化
+    buildChat(2);
+    NS.bridge.extensionSettings['chat-optimization-v2'] = baseSettings({ roleCardToggle: true });
+    const PER_CHAT_TEMPLATE = '{\n    "{{角色名}}": {\n        "标记字段": "{{自定义}}"\n    }\n}';
+    check('N: 无覆盖时生效全局模板', Settings.getCharacterPrompt() === Settings.defaultSettings.characterPrompt);
+    metadata[Settings.CHARACTER_TEMPLATE_METADATA_KEY] = { scope: 'chat', template: PER_CHAT_TEMPLATE };
+    check('N: 生效范围读当前聊天', Settings.getCharacterPromptScope() === 'chat', Settings.getCharacterPromptScope());
+    check('N: 覆盖优先于全局', Settings.getCharacterPrompt() === PER_CHAT_TEMPLATE);
+    const statsN = await quiet(runAssemble());
+    check('N: 发送消息注入 per-chat 模板', statsN.lastMessage.includes('"标记字段"'), 'no-perchat-template');
+    check('N: 不注入全局默认模板字段', !statsN.lastMessage.includes('"人物小传"'), 'global-template-leak');
+    metadata[Settings.CHARACTER_TEMPLATE_METADATA_KEY] = { scope: 'global', template: PER_CHAT_TEMPLATE };
+    check('N: 切回全局后回退全局模板', Settings.getCharacterPrompt() === Settings.defaultSettings.characterPrompt);
+    check('N: 切回全局后覆盖文本保留', metadata[Settings.CHARACTER_TEMPLATE_METADATA_KEY].template === PER_CHAT_TEMPLATE);
+    delete metadata[Settings.CHARACTER_TEMPLATE_METADATA_KEY];
+    const switchedN = Settings.setCharacterPromptScope('chat');
+    check('N: 切到当前聊天以全局模板初始化', switchedN === Settings.defaultSettings.characterPrompt
+        && metadata[Settings.CHARACTER_TEMPLATE_METADATA_KEY].scope === 'chat', switchedN);
+    const savedN = Settings.setCharacterPromptChat(PER_CHAT_TEMPLATE);
+    check('N: 保存覆盖后立即生效', savedN === true && Settings.getCharacterPrompt() === PER_CHAT_TEMPLATE);
+    delete metadata[Settings.CHARACTER_TEMPLATE_METADATA_KEY];
 })().catch(e => { console.error('TEST ERROR', e); process.exit(1); });

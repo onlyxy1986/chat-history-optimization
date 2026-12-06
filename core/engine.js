@@ -604,7 +604,7 @@
         // 角色卡功能关闭时，不注入角色卡区段与模板
         const roleCardEnabled = isRoleCardEnabled();
         const newHistoryTemplate = Settings.get('historyPrompt');
-        const newCharacterCardTemplate = roleCardEnabled ? stripVariableTag(Settings.get('characterPrompt')) : '';
+        const newCharacterCardTemplate = roleCardEnabled ? stripVariableTag(Settings.getCharacterPrompt()) : '';
 
         const prompt = `
 <STORY_DATA>
@@ -646,7 +646,7 @@ ${newCharacterCardTemplate}
         if (!sourceChat || !Array.isArray(sourceChat) || sourceChat.length === 0) return {};
         const chatCopy = JSON.parse(JSON.stringify(sourceChat));
         const historyTemplate = parseTemplate(Settings.get('historyPrompt'));
-        const characterTemplate = parseTemplate(Settings.get('characterPrompt'));
+        const characterTemplate = parseTemplate(Settings.getCharacterPrompt());
         if (characterTemplate === null) return {};
         try {
             const info = mergeDataInfo(chatCopy, historyTemplate, characterTemplate);
@@ -967,7 +967,7 @@ ${newCharacterCardTemplate}
     async function buildPromptData(chatCopy, options) {
         const runFold = Boolean(options && (options.runFold !== undefined ? options.runFold : options.runRag));
         const historyTemplate = parseTemplate(Settings.get('historyPrompt'), true);
-        const characterTemplate = isRoleCardEnabled() ? parseTemplate(Settings.get('characterPrompt'), true) : null;
+        const characterTemplate = isRoleCardEnabled() ? parseTemplate(Settings.getCharacterPrompt(), true) : null;
         if (historyTemplate === null || (isRoleCardEnabled() && characterTemplate === null)) {
             console.error('[Chat History Optimization] 模板解析失败，生成可能异常，请在"模板"选项卡检查 JSON');
         }
@@ -1237,7 +1237,7 @@ ${newCharacterCardTemplate}
         if (!sourceChat || !Array.isArray(sourceChat) || sourceChat.length === 0) return;
         const chatCopy = JSON.parse(JSON.stringify(sourceChat));
         const historyTemplate = parseTemplate(Settings.get('historyPrompt'));
-        const characterTemplate = isRoleCardEnabled() ? parseTemplate(Settings.get('characterPrompt')) : null;
+        const characterTemplate = isRoleCardEnabled() ? parseTemplate(Settings.getCharacterPrompt()) : null;
         const { failedFloors, failedDetails } = mergeDataInfo(chatCopy, historyTemplate, characterTemplate);
         const newlyFailed = failedFloors.filter(i => !lastStats.failedFloors.includes(i));
         if (!silent && newlyFailed.length > 0) {

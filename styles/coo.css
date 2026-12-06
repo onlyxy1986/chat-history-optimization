@@ -779,6 +779,24 @@
     min-width: 0;
 }
 
+/* 模板块「使用范围」行（角色卡模板）：标签 + select，不占 flex 剩余空间 */
+#coo-root .coo-template-scope-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+}
+
+#coo-root .coo-template-scope-row .coo-row-label {
+    flex: 0 0 auto;
+}
+
+#coo-root .coo-template-scope-row .coo-select {
+    width: auto;
+    flex: 0 0 auto;
+    min-width: 150px;
+}
+
 #coo-root .coo-textarea {
     flex: 1 1 auto;
     width: 100%;
