@@ -417,6 +417,7 @@
         const section = createSection('fa-solid fa-sliders', '基础设置');
         section.appendChild(createSwitchRow('启用功能', 'extensionToggle'));
         section.appendChild(createSwitchRow('启用角色卡', 'roleCardToggle'));
+        section.appendChild(createNumberRow('角色卡上限', '（最多同时注入的角色卡数量，超出按活跃度淘汰；每张卡约数百 token）', 'roleCardMaxSlots', { min: 1, max: 50, step: 1 }));
         section.appendChild(createNumberRow('正文深度', '（保留的AI最后回复条数，拼接时剥离其中NEW_STORY_DATA块，其历程并入前文中段）', 'keepCount', { min: 0, max: 100, step: 1 }));
         section.appendChild(createNumberRow('Token 限制', '（超限时启用分层折叠注入）', 'tokenLimit', { min: 0, max: 2000000, step: 1024 }));
         section.appendChild(createTemplateBlock('故事历程 JSON 模板', 'historyPrompt', 14, 40));
@@ -434,6 +435,7 @@
         const settings = Settings.getSettings();
         section.querySelector('[data-coo-field="extensionToggle"]').checked = Boolean(settings.extensionToggle);
         section.querySelector('[data-coo-field="roleCardToggle"]').checked = Boolean(settings.roleCardToggle);
+        section.querySelector('[data-coo-field="roleCardMaxSlots"]').value = settings.roleCardMaxSlots;
         section.querySelector('[data-coo-field="keepCount"]').value = settings.keepCount;
         section.querySelector('[data-coo-field="tokenLimit"]').value = settings.tokenLimit;
         section.querySelector('[data-coo-field="historyPrompt"]').value = settings.historyPrompt;
@@ -1513,6 +1515,14 @@
                 case 'roleCardToggle':
                     Settings.set('roleCardToggle', Boolean(event.target.checked));
                     break;
+                case 'roleCardMaxSlots': {
+                    const value = parseInt(event.target.value, 10);
+                    const min = (NS.Constants && NS.Constants.ROLE_CARD_SLOTS_MIN) || 1;
+                    const max = (NS.Constants && NS.Constants.ROLE_CARD_SLOTS_MAX) || 50;
+                    const fallback = Settings.defaultSettings.roleCardMaxSlots;
+                    Settings.set('roleCardMaxSlots', isNaN(value) ? fallback : Math.min(Math.max(min, value), max));
+                    break;
+                }
                 case 'keepCount': {
                     const value = parseInt(event.target.value);
                     Settings.set('keepCount', isNaN(value) ? 0 : value);

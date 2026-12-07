@@ -12,7 +12,7 @@
 
 1. **结构化剧情协议**：要求 AI 每次回复末尾输出 `<NEW_STORY_DATA>` 块（含 `NEW_HISTORY` 故事历程 JSON、可选 `NEW_CHARACTER_CARD` 角色卡 JSON）。插件把全部楼层的这些块解析、合并、去重，形成全局「故事历程」数组和「角色卡」映射。
 2. **分层注入**：把最终 prompt 装配为三层——`RAG 远端召回段 + 中段历程窗口 + 正文 verbatim 尾部（v2.28.0 起拼接时剥离 NEW_STORY_DATA 协议块）`，在 `tokenLimit` 预算内最大化保留上下文；超预算时用检索从远期条目中挑回相关条目。
-3. **角色卡管理**：槽位上限淘汰 + 久未活跃丢弃（超 `ROLE_CARD_STALE_DISTANCE` 条消息未出场且非当前提问提及的角色直接丢弃，不保留空壳），阈值见 `core/constant.js`；v2.23.0 起叠加角色状态追踪的顺序合并（追踪赢）。
+3. **角色卡管理**：槽位上限淘汰（上限为设置项 `roleCardMaxSlots`，v2.30.0 起可在基础设置 tab「角色卡上限」调整，钳制 `ROLE_CARD_SLOTS_MIN/MAX`，默认 10）+ 久未活跃丢弃（超 `ROLE_CARD_STALE_DISTANCE` 条消息未出场且非当前提问提及的角色直接丢弃，不保留空壳），阈值见 `core/constant.js`；v2.23.0 起叠加角色状态追踪的顺序合并（追踪赢）。
 4. **分层摘要（v2.21.0 起，替代逐条目二级摘要 + 混合召回）**：L0 历程条目 → L1 天摘要（一 key 一条）→ L(k≥2) 连续 `hierFanin` 个同层节点合并，纯文本摘要持久化在 `chat_metadata`，父节点以子文本哈希校验。超预算时从最旧侧压实：先尽量把最旧侧完整的同层组并成父节点（L1→L2→L3…），无完整组可并才折最旧 L0→L1，都不行才丢最旧天（高层永远在远端；最大化保留较新天的 L0 原文），token 够用时零压缩；发送前永不等 LLM，缺失部分用原文兜底。
 5. **角色状态追踪（v2.23.0 起）**：角色卡模板中属性行 `//` 注释含 `<可变>` 标签的属性按同样树形组成可变状态模版；每次助手回复后以后台对本楼层 L0（该回复的 NEW_HISTORY 条目）调一次独立 LLM 连接，输入为可变状态模版 + 本楼层 L0 + 本楼层出现角色的完整角色卡（`{角色名: 角色卡}`，v2.26.0 起叠加本楼层之前各楼层追踪状态合成后的最终状态作为基线），输出为一个 JSON 对象（以可变状态模版为树形参考，键为有状态变化的角色名），存该楼层 `extra`，装配角色卡时按楼层顺序合并为最终可变状态。
 
@@ -218,10 +218,10 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
    - 每层写入 `item.messageCount = historyObj.故事历程.length`（该层贡献的历程条数，供折叠守卫计数——正文楼层的条目虽回归中段，其天不参与折叠/合并）；
     - 任何一层缺块/解析失败 → `failedFloors.push(j)`，并记录 `failedDetails` 原因（见 §4.2）。
 3. **processCharacterData 角色卡淘汰**：
-   - `MAX_SLOTS = 10`。
+   - `MAX_SLOTS = getRoleCardMaxSlots()`：设置项 `roleCardMaxSlots`（v2.30.0 起 UI 基础设置 tab「角色卡上限」，默认 10），钳制 `ROLE_CARD_SLOTS_MIN..MAX`（1~50），非法回退 `ROLE_CARD_SLOTS_DEFAULT`（口径同 `getFanin`）。
    - 打分：最新用户消息（`chat[chat.length-1].mes`）中 `nameMatches` 命中 → `Constants.ROLE_CARD_MENTION_SCORE`（必保）；否则取**最后一次出现**的消息下标作为分数；都没出现 → `-1`。
        - `nameMatches`：角色名按 `()`/`（）`/`·`/`.` 拆出所有别名 term（`getNameSearchTerms`），任一 term 命中即可；**消歧义**：若 term 是另一个更长角色名的子串（「沈梦」⊂「沈梦瑶」），逐次出现检查是否被长名「吞掉」，至少一次独立出现才算命中。
-   - 按分数降序取前 10，其余物理删除。
+   - 按分数降序取前 `MAX_SLOTS`，其余物理删除。
     - **久未活跃丢弃**：分数 < `ROLE_CARD_MENTION_SCORE` 且距最后出现 > `ROLE_CARD_STALE_DISTANCE`（100）条消息的角色直接丢弃（不保留蒸馏空壳，避免模板已删除字段的空对象污染 prompt）。
 4. **正文尾部（verbatim，v2.28.0 起剥离协议块）**：
    - `assistantIdxArr` = 所有非用户消息下标；取倒数第 `keepCount` 条 assistant 起，到末尾，过滤出非用户消息的 `mes`，逐条经 `stripStoryDataBlocks` 剥离 `<NEW_STORY_DATA>…</NEW_STORY_DATA>` 原始块（含截断生成的未闭合尾块）后拼接为 `tailText`——块内容已由 `mergeDataInfo` 并入全局历程/角色卡，原样拼进正文与中段 markdown 重复且耗 token。
@@ -391,7 +391,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 
 ### 11.2 各 tab 要点
 
-- **基础设置**：extensionToggle / roleCardToggle / keepCount / tokenLimit + 故事历程/角色卡 JSON 模板块（textarea + JSON 有效性徽章 + 重置按钮回 `Settings.defaultSettings`；v2.25.0 起由模板 tab 并入，角色卡模板块标题为「角色卡 JSON 模板(属性注释中加入<可变>开启该属性的状态追踪)」）。角色卡模板块 v2.29.0 起新增「使用范围」select（全局/当前聊天，存取见 §4.6）：textarea 编辑与重置按钮按所选范围写入 extension_settings 或 chat_metadata 覆盖档，切到「当前聊天」无覆盖时以全局模板初始化；切换聊天（CHAT_CHANGED/CHAT_LOADED）且基础设置 tab 打开时整块重绘（`watchChatSwitch`），模板块随新聊天的覆盖档刷新，其余 tab 本就在切换时整块重绘不受影响。
+- **基础设置**：extensionToggle / roleCardToggle / roleCardMaxSlots（角色卡上限，v2.30.0） / keepCount / tokenLimit + 故事历程/角色卡 JSON 模板块（textarea + JSON 有效性徽章 + 重置按钮回 `Settings.defaultSettings`；v2.25.0 起由模板 tab 并入，角色卡模板块标题为「角色卡 JSON 模板(属性注释中加入<可变>开启该属性的状态追踪)」）。角色卡模板块 v2.29.0 起新增「使用范围」select（全局/当前聊天，存取见 §4.6）：textarea 编辑与重置按钮按所选范围写入 extension_settings 或 chat_metadata 覆盖档，切到「当前聊天」无覆盖时以全局模板初始化；切换聊天（CHAT_CHANGED/CHAT_LOADED）且基础设置 tab 打开时整块重绘（`watchChatSwitch`），模板块随新聊天的覆盖档刷新，其余 tab 本就在切换时整块重绘不受影响。
 - **分层摘要**（v2.25.0 起为纯设置页）：开关、连接方式 select（fetch/profile 互斥禁用对应输入区）、profile 下拉（`getProfileOptions` 过滤 CC 类型）、baseUrl/apiKey/password/model/temperature/maxTokens/concurrency/timeout、合并扇入 hierFanin、三模板 textarea（profile 附加参数 JSON 徽章 + `{{当天历程}}` / `{{子摘要列表}}` 徽章）。生成状态行、层级统计行、补齐缺失 / 强制重建全部 / 擦除全部按钮与摘要结果展示全部移至「故事历程」tab。配置类错误（未配置连接/模板无效/附加参数非法 JSON）记 `noRetry`，失败即停不再重试。
   - profile 下拉监听 `CONNECTION_PROFILE_LOADED/CREATED/UPDATED/DELETED` 事件刷新；已保存 id 失效时自动清空设置。
 - **角色查看**：角色下拉（活跃角色标 `<活跃角色>`）+ `buildRoleTree` 递归树渲染。
@@ -420,6 +420,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 |---|---|---|
 | `extensionToggle` | false | 总开关（关 → 拦截器直接 return，ST 用原始 chat） |
 | `roleCardToggle` | true | 角色卡功能（关 → 不注入 CHARACTER_CARD 与 NEW_CHARACTER_CARD 模板、不解析卡片段） |
+| `roleCardMaxSlots` | 10 | 角色卡槽位上限（v2.30.0；最多同时注入的角色卡数，超出按活跃度淘汰；钳制 `ROLE_CARD_SLOTS_MIN/MAX`=1~50，非法回退默认 10） |
 | `keepCount` | 3 | 正文保留的 assistant 回复条数（拼接时剥离 NEW_STORY_DATA 块，其历程并入前文中段） |
 | `tokenLimit` | 51200 | prompt token 上限（v2.9.1 起先扣除模板/包装开销再分配内容预算，保证最终 tokenCount ≤ 该值） |
 | `historyPrompt` | （中文 JSON 模板） | NEW_HISTORY 模板，产品数据 |
@@ -472,6 +473,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 | 本次历程 = 本楼层 L0 而非全量 | 增量语义：每楼层只判断本回复带来的状态变化，全局最终状态由顺序合并得出 |
 | 合并在淘汰之后、追踪赢 | 追踪是最新事实源；角色多且上下文紧时可关追踪或调小可变分区 |
 | 合并未知键跳过、不复活淘汰角色 | LLM 幻觉键不污染角色卡；淘汰语义（槽位上限）不受追踪影响 |
+| 角色卡槽位上限改为设置项 `roleCardMaxSlots`（v2.30.0） | 上限本质是 token 预算与出场阵容的取舍，属用户偏好而非引擎常数（群像剧要多卡、上下文紧张要少卡）；淘汰语义不变，仅上限来源从 `ROLE_CARD_MAX_SLOTS` 常量改为「常量钳制 + 设置项」模式（同 `hierFanin`/并发数口径），非法值回退默认不炸链 |
 | 摘要长度只由模板措辞控制 | 代码不改写不截断摘要文本，只做整节点取舍；长度要求写进模板 |
 | 发送前永不等 LLM | 缺失摘要的天保持原文兜底；超时/失败不阻塞发送，后台补齐下次生效 |
 | 折叠估算 1.5 字符/token + 精确计数兜底 | 估算优先保速度（`getTokenCountAsync` 调用重，尽量少调）；估算与精确计数同一优先序（①上层合并 ②L0→L1 ③丢最旧槽位），精确计数**无次数上限**地兜底至 ≤ midBudget |
@@ -512,7 +514,7 @@ node test/smoke-hybrid-recall.cjs
 
 - mock `window/document/navigator` + `NS.bridge`（假 `getTokenCountAsync` = 长度/1.5 且计数 `tokenCallCount`，与 `EST_CHARS_PER_TOKEN` 同口径；`chat_metadata` 内存对象；最小事件总线 `eventSource` + `fireEvent` 触发器；全局 `fetch` 桩按模板类型回确定性纯文本摘要并计数 `fetchCallCount`），用 `(0,eval)` 按加载序注入 `constant/settings/engine/subsummary` 四个模块。
 - 额外 mock：`Engine.onParseFail` 订阅间谍（验证解析失败气泡广播）。
-- 构造多天假聊天（默认一楼层一条，B/C 场景每天 3 条），跑 16 个确定性场景（预算相对全量动态校准）：A/B/C/D/E/F/G/G2 见下；I（删楼层 L1 不误伤）/J（整组合并 + fanin 切换）/L（封天）/K（断层跨洞父）/H（profile 附加参数透传）/M（正文剥离）/N（角色卡模板使用范围）见代码；
+- 构造多天假聊天（默认一楼层一条，B/C 场景每天 3 条），跑 17 个确定性场景（预算相对全量动态校准）：A/B/C/D/E/F/G/G2 见下；I（删楼层 L1 不误伤）/J（整组合并 + fanin 切换）/L（封天）/K（断层跨洞父）/H（profile 附加参数透传）/M（正文剥离）/N（角色卡模板使用范围）/O（角色卡槽位上限设置）见代码；
   - **A**（零压缩）：token 充足 → 不触发折叠，chat 压成 1 条，前文含全部原文。
   - **B**（折叠旧天）：收紧预算 → 最旧天折叠为 L1（伪条目 `# 第X天|全天|` 与原文同形），中段最新天保持原文；装配过程 fetch 计数为 0（发送永不等待）；天为原子单位。
   - **C**（上层合并）：20 天 fanin 3 → 生成 6 个 L2；深压预算 → 从最旧侧压实（L2→L3 逐层上升），实际渲染槽位从旧到新层级非递增（高层离尾远），跨天伪条目含 `|多日|`，最终不超限。
@@ -523,6 +525,7 @@ node test/smoke-hybrid-recall.cjs
   - **G2**（编辑修复/再损坏）：修复楼层后 `MESSAGE_EDITED` 不再广播且失败基线清空；再次损坏则重新广播（修复后重新损坏可再提示）。
   - **M**（正文剥离 NEW_STORY_DATA，v2.28.0）：keepCount 内楼层的原始块（含截断生成的未闭合尾块）不出现在最终消息；其历程条目回归中段 markdown（含当前天详细格式头 `# 第N天|`）；楼层原文其余部分保留；经 `refreshStats` 路径校验 ST chat 楼层数据不被修改。A/B 场景另断言原始块已剥离、被正文覆盖的天不折叠且条目在中段。
   - **N**（角色卡模板使用范围，v2.29.0）：metadata 覆盖档 `scope='chat'` → `getCharacterPrompt()`/`getCharacterPromptScope()` 取覆盖、装配消息注入覆盖模板且不含全局默认字段；`scope='global'` → 回退全局且覆盖文本保留；`setCharacterPromptScope('chat')` 无覆盖时以全局模板初始化存档，`setCharacterPromptChat` 保存后立即生效。
+  - **O**（角色卡槽位上限设置，v2.30.0）：12 个楼层各引入 1 张卡（`NEW_CHARACTER_CARD`），`roleCardMaxSlots=5` → 只保留最新 5 张（活跃度淘汰）；999 → 钳制到上限 50 全保留；非法值 → 回退默认 10；0 → 钳制到下限 1。
 - 改折叠装配/层级生成逻辑后**必须跑此测试**；新增场景往 `check` 里加。
 
 ### 15.1.1 角色状态追踪冒烟测试
@@ -559,6 +562,7 @@ node test/smoke-roletrack.cjs
 6. 配置不允许 CORS 的 API → 状态行 + console 明确报错，metadata 不被污染。
 7. （v2.11.1）解析失败气泡时机：让某次回复的 `<NEW_STORY_DATA>` JSON 损坏 → **回复到达即**弹出红色气泡（无需再发一条消息）；手动编辑修复该楼层后气泡不再出现、侧栏失败楼层消失；再次编辑弄坏 → 重新弹出；删除消息/切换聊天不产生误报气泡。
 8. （v2.29.0）基础设置 tab 角色卡模板块切「使用范围」为「当前聊天」→ textarea 以全局模板初始化，编辑/重置后另开聊天确认不影响其他聊天（发送预览与角色状态的可变模版均取本聊天覆盖）；切回「全局」→ 发送预览回退全局模板、覆盖文本保留（再切回「当前聊天」恢复）；切换聊天后窗口内（基础设置 tab 打开时）模板块随新聊天刷新。
+9. （v2.30.0）基础设置 tab「角色卡上限」调整数值 → 发送预览的 CHARACTER_CARD 角色数随之增减（超出上限的最旧角色先被淘汰）；清空/输入非法字符 → 回退默认 10；输入超范围值（0 / 999）→ 分别钳到 1 / 50；刷新后设置保留。
 
 ---
 
@@ -566,6 +570,7 @@ node test/smoke-roletrack.cjs
 
 | 版本 | 内容 |
 |---|---|
+| 2.30.0 | **角色卡槽位上限改为基础设置项**：原硬编码常量 `ROLE_CARD_MAX_SLOTS=10` 改为设置项 `roleCardMaxSlots`（UI 基础设置 tab「角色卡上限」数字行，默认 10），超出上限的角色按活跃度淘汰的语义不变；常量改为钳制三元组 `ROLE_CARD_SLOTS_MIN/MAX/DEFAULT`（1~50，非法回退 10），引擎经 `getRoleCardMaxSlots()` 读取（口径同 `getFanin`：钳制 + 回退），UI 输入经同一组常量钳制后写入设置。冒烟测试新增 hybrid O 场景（上限淘汰/上下限钳制/非法回退） |
 | 2.29.0 | **角色卡 JSON 模板使用范围（全局/当前聊天）**：新增 per-chat 覆盖档 `chat_metadata["chat-optimization-v2-character"] = {scope: 'global'\|'chat', template}`（`scope='chat'` 且 `template` 非空 → 本聊天生效覆盖，否则回退全局 `characterPrompt`；`scope='global'` 保留 `template` 不删，来回切不丢数据；存档形状非法按 global+空处理）。引擎/角色状态追踪/UI 统一改经 `Settings.getCharacterPrompt()` 取生效文本（`getCharPrompt` 模板注入、`mergeDataInfo` checkPath 新键校验、`getVariableInfo` 可变模版解析、`getMergedStates`/`applyToCharacterData` 形状校验全部同源），新增 scope 访问器 `getCharacterTemplateStore/getCharacterPromptScope/setCharacterPromptScope/setCharacterPromptChat`（写档 `saveMetadataDebounced`；`setCharacterPromptScope('chat')` 无覆盖时以全局模板初始化；chat_metadata 不可用返回 null/false 供 UI 回滚）。UI 基础设置 tab 角色卡模板块新增「使用范围」select（当前聊天编辑/重置写 chat_metadata，全局编辑/重置写 extension_settings；切到当前聊天无覆盖即初始化；CHAT_CHANGED/CHAT_LOADED 且基础设置 tab 打开时整块重绘随新聊天刷新）；可变模版哈希 `th` 基于生效文本，切换范围即标脏相关楼层追踪。冒烟测试新增 hybrid N 场景（覆盖优先/回退/初始化/立即生效）与 roletrack M 场景（可变模版取覆盖） |
 | 2.28.0 | **正文拼接剥离 NEW_STORY_DATA 块**：keepCount 内楼层原文拼进正文时逐条剥离 `<NEW_STORY_DATA>…</NEW_STORY_DATA>` 原始块（含截断生成的未闭合尾块；`stripStoryDataBlocks`，temper 正则与解析同族、纯函数不改写楼层数据）——块内容已由 `mergeDataInfo` 并入全局历程/角色卡，原样保留与中段重复且耗 token。连带语义修正：正文楼层的历程条目不再视为「已被正文原文覆盖」，全部历程条目回归中段 markdown（`midEntries = fullJourney`，天数/时间段连续性信号保留，当前天照常详细格式）；`tailCovered` 降级为折叠守卫计数（`midDayCounts` 只计未被覆盖条目；被正文楼层覆盖的天永不折叠/参与上层合并，保持 L0——防其摘要文本与正文原文重复；`fullyInside`/`spanFullyInside` 判定口径不变）；正文硬上限丢弃最旧楼层时不再重算中段（条目本就全量在中段）。UI「正文深度」提示注明剥离行为；冒烟测试 A/B 增加剥离与守卫断言、新增 M 场景（剥离 + 未闭合尾块 + 条目回归中段 + 不改 ST chat） |
 | 2.27.0 | **故事历程 tab 完整楼层时间线**：被上层合并吞掉的天（`stats.hier.days[].mergedInto` 非空）不再从列表隐藏——所有天与其楼层卡片均展示，楼层序号不再出现断层；被合并的天头部显示「已并入 Lx:… 合并摘要」标注（新增 `.coo-story-merged` 徽章样式，替代原层级徽章），天摘要块与生成按钮保留；删除 `orphanOnly` 隐藏判定（改为无条件渲染所有天分组） |

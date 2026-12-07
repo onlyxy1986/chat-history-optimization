@@ -667,7 +667,25 @@ ${newCharacterCardTemplate}
     }
 
     /**
-     * 角色卡淘汰：槽位上限 Constants.ROLE_CARD_MAX_SLOTS
+     * 角色卡槽位上限：设置项 roleCardMaxSlots（UI 基础设置 tab「角色卡上限」），
+     * 钳制 Constants.ROLE_CARD_SLOTS_MIN..MAX，非法回退 ROLE_CARD_SLOTS_DEFAULT。
+     */
+    function getRoleCardMaxSlots() {
+        const min = (typeof Constants.ROLE_CARD_SLOTS_MIN === 'number' && Constants.ROLE_CARD_SLOTS_MIN >= 1)
+            ? Math.floor(Constants.ROLE_CARD_SLOTS_MIN) : 1;
+        const max = (typeof Constants.ROLE_CARD_SLOTS_MAX === 'number' && Constants.ROLE_CARD_SLOTS_MAX >= min)
+            ? Math.floor(Constants.ROLE_CARD_SLOTS_MAX) : 50;
+        const fallback = (typeof Constants.ROLE_CARD_SLOTS_DEFAULT === 'number')
+            ? Math.floor(Constants.ROLE_CARD_SLOTS_DEFAULT) : 10;
+        const raw = Settings.get('roleCardMaxSlots');
+        const n = (typeof raw === 'number' && !isNaN(raw)) ? Math.floor(raw) : fallback;
+        if (n < min) return min;
+        if (n > max) return max;
+        return n;
+    }
+
+    /**
+     * 角色卡淘汰：槽位上限 getRoleCardMaxSlots()（设置项 roleCardMaxSlots）
      * 当前 prompt 提到的角色得分 Constants.ROLE_CARD_MENTION_SCORE（保证保留）；其余按最后出现索引计分
      * 超过 Constants.ROLE_CARD_STALE_DISTANCE 条消息未活跃（且非当前提问提及）的角色直接丢弃
      * @param {object} characterData - 角色卡映射 { 角色名: {...} }
@@ -704,10 +722,10 @@ ${newCharacterCardTemplate}
             roleScores.push({ name: roleName, score });
         }
 
-        // 3. 排序并只保留前 ROLE_CARD_MAX_SLOTS 个角色
+        // 3. 排序并只保留前 roleCardMaxSlots 个角色（设置项，钳制见 getRoleCardMaxSlots）
         const sortedRoles = roleScores
             .sort((a, b) => b.score - a.score)
-            .slice(0, Constants.ROLE_CARD_MAX_SLOTS);
+            .slice(0, getRoleCardMaxSlots());
 
         const newRoleCards = {};
         for (const item of sortedRoles) {

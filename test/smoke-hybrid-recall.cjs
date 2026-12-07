@@ -441,4 +441,42 @@ async function measureFullTokens() {
     const savedN = Settings.setCharacterPromptChat(PER_CHAT_TEMPLATE);
     check('N: 保存覆盖后立即生效', savedN === true && Settings.getCharacterPrompt() === PER_CHAT_TEMPLATE);
     delete metadata[Settings.CHARACTER_TEMPLATE_METADATA_KEY];
+
+    // 场景 O（角色卡槽位上限设置，v2.30.0）：roleCardMaxSlots 在基础设置可调；
+    // 超出按活跃度（最后出现楼层）淘汰，超上限/低于下限钳制，非法值回退默认
+    // 每次装配前重建聊天：runAssemble 会把 chat 原地压成 1 条
+    function makeCardFloor(d, name) {
+        const mes = '正常回复内容\n<NEW_STORY_DATA>\n<NEW_HISTORY>\n'
+            + JSON.stringify({ 故事历程: [makeEntry(`第${d}天`, '上午', `地点${d}`, `第${d}天人物甲与人物乙交流。`)] })
+            + '\n</NEW_HISTORY>\n<NEW_CHARACTER_CARD>\n'
+            + JSON.stringify({ [name]: { 职业: '路人' } })
+            + '\n</NEW_CHARACTER_CARD>\n</NEW_STORY_DATA>';
+        return { mes, is_user: false };
+    }
+    function buildCardChat() {
+        chat.length = 0;
+        for (const k of Object.keys(metadata)) delete metadata[k];
+        chat.push({ mes: '开场', is_user: true });
+        for (let d = 1; d <= 12; d++) {
+            chat.push(makeCardFloor(d, `龙套${d}`));
+            chat.push({ mes: '好', is_user: true });
+        }
+        chat.push({ mes: '继续', is_user: true });
+    }
+    buildCardChat();
+    NS.bridge.extensionSettings['chat-optimization-v2'] = baseSettings({ roleCardToggle: true, roleCardMaxSlots: 5 });
+    const statsO = await quiet(runAssemble());
+    check('O: 上限 5 只保留最新 5 张卡', statsO.lastMessage.includes('"龙套8"') && statsO.lastMessage.includes('"龙套12"') && !statsO.lastMessage.includes('"龙套7"'), statsO.lastMessage.slice(0, 200));
+    buildCardChat();
+    NS.bridge.extensionSettings['chat-optimization-v2'] = baseSettings({ roleCardToggle: true, roleCardMaxSlots: 999 });
+    const statsO2 = await quiet(runAssemble());
+    check('O: 超上限钳制到 50（12 张全保留）', statsO2.lastMessage.includes('"龙套1"') && statsO2.lastMessage.includes('"龙套12"'), 'clamp-max');
+    buildCardChat();
+    NS.bridge.extensionSettings['chat-optimization-v2'] = baseSettings({ roleCardToggle: true, roleCardMaxSlots: 'x' });
+    const statsO3 = await quiet(runAssemble());
+    check('O: 非法值回退默认 10', statsO3.lastMessage.includes('"龙套3"') && !statsO3.lastMessage.includes('"龙套2"'), 'fallback');
+    buildCardChat();
+    NS.bridge.extensionSettings['chat-optimization-v2'] = baseSettings({ roleCardToggle: true, roleCardMaxSlots: 0 });
+    const statsO4 = await quiet(runAssemble());
+    check('O: 低于下限钳制到 1', statsO4.lastMessage.includes('"龙套12"') && !statsO4.lastMessage.includes('"龙套11"'), 'clamp-min');
 })().catch(e => { console.error('TEST ERROR', e); process.exit(1); });

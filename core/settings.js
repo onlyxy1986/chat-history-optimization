@@ -16,6 +16,7 @@
     const defaultSettings = {
         extensionToggle: false,
         roleCardToggle: true, // 角色卡功能开关，默认启用
+        roleCardMaxSlots: 10, // 角色卡槽位上限：超出按活跃度淘汰（钳制范围见 Constants.ROLE_CARD_SLOTS_MIN/MAX，非法回退 ROLE_CARD_SLOTS_DEFAULT）
         keepCount: 3,
         tokenLimit: 50 * 1024,
         historyPrompt: `{
