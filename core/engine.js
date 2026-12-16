@@ -426,7 +426,7 @@
     }
 
     /**
-      * 单条历程条目 → 检索文本（含天数/时间段/地点，用作天摘要生成的当天历程输入）。
+      * 单条历程条目 → 纯文本（含天数/时间段/地点，用作天摘要生成的当天历程输入）。
       */
     function entryToDocText(entry) {
         const meta = [entry && entry.天数, entry && entry.时间段, entry && entry.地点]
@@ -583,7 +583,7 @@
     }
 
     /**
-     * 构建注入 prompt。historyData.前文 已是最终装配文本（RAG 远端条目+中段+正文）。
+     * 构建注入 prompt。historyData.前文 已是最终装配文本（分层折叠后的历程+正文）。
      * 角色卡模板原样发送时会删除 <可变> 标记文本（保留其余注释），
      * 避免模型将其误解为角色卡生成内容。
      */
@@ -758,7 +758,7 @@ ${newCharacterCardTemplate}
      *   中段+正文+角色卡 ≤ contentLimit；被正文楼层覆盖的天永不折叠/合并
      *   （守卫计数 midDayCounts，防其摘要文本与正文原文重复）。
      * - 折叠：触发条件为全量 > contentLimit；token 够用时零压缩（全量原文），
-     *   不够时只折叠最旧的天，高层摘要永远只出现在远端。
+     *   不够时只折叠最旧的天，高层摘要只覆盖最旧侧。
      * - 预算基于 contentLimit = max(1, tokenLimit - 模板/包装开销)，
      *   使最终 lastMessage（含 STORY_DATA 骨架与 NEW_STORY_DATA 模板）≤ tokenLimit。
      * - 未触发：全量注入，不裁剪。
@@ -983,7 +983,7 @@ ${newCharacterCardTemplate}
     }
 
     async function buildPromptData(chatCopy, options) {
-        const runFold = Boolean(options && (options.runFold !== undefined ? options.runFold : options.runRag));
+        const runFold = Boolean(options && options.runFold);
         const historyTemplate = parseTemplate(Settings.get('historyPrompt'), true);
         const characterTemplate = isRoleCardEnabled() ? parseTemplate(Settings.getCharacterPrompt(), true) : null;
         if (historyTemplate === null || (isRoleCardEnabled() && characterTemplate === null)) {

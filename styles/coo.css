@@ -698,15 +698,15 @@
     color: var(--coo-text);
 }
 
-/* ------------------------------ rag hits -------------------------------- */
+/* ------------------------------ status pills ---------------------------- */
 
-#coo-root .coo-rag-info {
+#coo-root .coo-hier-info {
     font-size: 12px;
     color: var(--coo-muted);
 }
 
-#coo-root .coo-rag-hit-score,
-#coo-root .coo-rag-miss-score {
+#coo-root .coo-pill-accent,
+#coo-root .coo-pill-muted {
     flex: 0 0 auto;
     font-size: 11px;
     line-height: 1;
@@ -715,13 +715,13 @@
     font-variant-numeric: tabular-nums;
 }
 
-#coo-root .coo-rag-hit-score {
+#coo-root .coo-pill-accent {
     color: var(--coo-valid);
     background: var(--coo-valid-soft);
     border: 1px solid var(--coo-valid-border);
 }
 
-#coo-root .coo-rag-miss-score {
+#coo-root .coo-pill-muted {
     color: var(--coo-muted);
     background: var(--coo-row-bg);
     border: 1px solid var(--coo-border-soft);

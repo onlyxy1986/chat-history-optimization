@@ -500,10 +500,10 @@
 
     // 层级徽章：0=原文，1=天摘要，≥2=Lx合并，-1=已丢弃
     function buildLevelBadge(level) {
-        if (level === 1) return createText('span', 'coo-rag-hit-score', '天摘要');
-        if (level > 1) return createText('span', 'coo-rag-hit-score', `L${level}合并`);
-        if (level < 0) return createText('span', 'coo-rag-miss-score', '已丢弃');
-        return createText('span', 'coo-rag-miss-score', '原文');
+        if (level === 1) return createText('span', 'coo-pill-accent', '天摘要');
+        if (level > 1) return createText('span', 'coo-pill-accent', `L${level}合并`);
+        if (level < 0) return createText('span', 'coo-pill-muted', '已丢弃');
+        return createText('span', 'coo-pill-muted', '原文');
     }
 
     function buildDaySummaryBox(dayKey, dayText, emptyText) {
@@ -567,7 +567,7 @@
         const head = document.createElement('div');
         head.className = 'coo-story-item-head';
         head.appendChild(createText('span', 'coo-story-floor', `L${node.level} · ${node.startLabel}~${node.endLabel}`));
-        head.appendChild(createText('span', 'coo-rag-hit-score', '合并摘要'));
+        head.appendChild(createText('span', 'coo-pill-accent', '合并摘要'));
         card.appendChild(head);
         card.appendChild(createText('div', 'coo-story-item-body', node.text));
         return card;
@@ -599,11 +599,11 @@
         head.appendChild(createText('span', 'coo-story-floor', `楼层${floor}（${entries.length} 条历程）`));
         if (roleTracking && floorInfo) {
             if (floorInfo.valid) {
-                head.appendChild(createText('span', 'coo-rag-hit-score', '角色状态已追踪'));
+                head.appendChild(createText('span', 'coo-pill-accent', '角色状态已追踪'));
             } else if (isRoleTrackStaleFloor(floorInfo)) {
-                head.appendChild(createText('span', 'coo-rag-miss-score', '角色状态已过期'));
+                head.appendChild(createText('span', 'coo-pill-muted', '角色状态已过期'));
             } else {
-                head.appendChild(createText('span', 'coo-rag-miss-score', '角色状态未追踪'));
+                head.appendChild(createText('span', 'coo-pill-muted', '角色状态未追踪'));
             }
             const button = document.createElement('button');
             button.type = 'button';
@@ -910,8 +910,8 @@
         const rtStatus = createText('div', 'coo-subsummary-status', '角色状态追踪：空闲');
         rtStatus.dataset.cooField = 'roleTrackStatus';
 
-        const ragInfo = createText('div', 'coo-rag-info', '');
-        ragInfo.dataset.cooField = 'hierInfo';
+        const hierInfo = createText('div', 'coo-hier-info', '');
+        hierInfo.dataset.cooField = 'hierInfo';
         const rtInfo = createText('div', 'coo-subsummary-status', '角色状态追踪：暂无数据');
         rtInfo.dataset.cooField = 'roleTrackInfo';
         const rtVarInfo = createText('div', 'coo-subsummary-status', '可变状态模版：检测中');
@@ -922,7 +922,7 @@
         const list = document.createElement('div');
         list.className = 'coo-story-list';
         list.dataset.cooField = 'storyList';
-        section.append(subStatus, rtStatus, ragInfo, rtInfo, rtVarInfo, info, list);
+        section.append(subStatus, rtStatus, hierInfo, rtInfo, rtVarInfo, info, list);
         panel.appendChild(section);
 
         const startInput = section.querySelector('[data-coo-field="storyStart"]');
