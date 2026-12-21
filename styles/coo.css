@@ -1420,8 +1420,12 @@
 
 /* ------------------------------ NEW_STORY_DATA 解析失败气泡 ------------------------------- */
 
+/* 用 absolute 相对 #coo-root（fixed 且显式 100vw/100dvh、恒满视口）定位，
+   不用 fixed 相对视口：ST 的 html 带 -webkit-transform: translateZ(0)，
+   会成为 fixed 后代的包含块；移动端 body 被设为 position: fixed 脱离文档流，
+   html 高度塌缩为 0，fixed + bottom 会把气泡定位到视口上方（y<0）而看不见。 */
 #coo-root .coo-parsefail-bubble {
-    position: fixed;
+    position: absolute;
     right: 18px;
     bottom: 78px;
     z-index: 10001;
@@ -1438,4 +1442,16 @@
 
 #coo-root .coo-parsefail-bubble[hidden] {
     display: none;
+}
+
+/* 移动端气泡放顶部（顶栏下方）并横向铺满：避开底部输入框/虚拟键盘遮挡 */
+@media (max-width: 760px) {
+    #coo-root .coo-parsefail-bubble {
+        top: calc(env(safe-area-inset-top, 0px) + 56px);
+        right: 12px;
+        bottom: auto;
+        left: 12px;
+        max-width: none;
+        padding: 9px 12px;
+    }
 }

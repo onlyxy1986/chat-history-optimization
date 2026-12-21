@@ -402,6 +402,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 - 检查时机：`engine.js` 订阅 ST 消息事件——`MESSAGE_RECEIVED`（回复到达）/`MESSAGE_EDITED`/`MESSAGE_UPDATED`（消息修改）/`MESSAGE_SWIPED`（切 swipe）触发 `checkParseFailures()`；`MESSAGE_DELETED`/`CHAT_CHANGED`/`CHAT_LOADED` 触发**静默重建基线**（`silent` 模式：只更新 `lastStats.failedFloors` 不广播、不通知 UI，避免楼层下标错位导致误报/漏报）。不在生成拦截器（发送时）检查——发送时最新回复尚未到达，检查必然滞后一轮。
 - `checkParseFailures` 深拷贝当前 chat 走 `mergeDataInfo`（与生成同一解析逻辑），对**新出现**的失败楼层（相对上次基线）经 `onParseFail(details)` 总线广播 `[{index, reasons}]`（engine 不碰 DOM，模式同 onStats）；基线变化时同步 `notifyStats({failedFloors})` 刷新 UI 失败楼层显示（silent 模式除外）。
 - `coo-window.js` 订阅后在右下角浮动 `#coo-parsefail-bubble`（`.coo-parsefail-bubble`，红色）显示「NEW_STORY_DATA 解析失败（楼层X：原因；…」，`Constants.PARSE_FAIL_BUBBLE_TIMEOUT_MS`（默认 8s）后自动隐藏；已入基线的失败楼层不重复弹出，修复后再损坏会重新提示。
+- **定位（v2.30.2 移动端修复）**：气泡用 `position: absolute` 相对 `#coo-root`（fixed 且显式 `100vw/100dvh`、恒满视口）定位，不用 `position: fixed` 相对视口——ST 的 `html` 带 `-webkit-transform: translateZ(0)` 会成为 fixed 后代的包含块，移动端 `body` 被设为 `position: fixed` 脱离文档流后 `html` 高度塌缩为 0，`fixed + bottom` 会把气泡算到视口上方（`y<0`）导致手机上看不见（PC 上 body 在文档流内、html 高度=视口高，所以正常）。`@media (max-width: 760px)` 下改为顶部（顶栏下方 `safe-area-inset-top + 56px`）横向铺满（左右 12px），避开底部输入框/虚拟键盘遮挡。
 
 ### 11.3 刷新链路
 
@@ -560,7 +561,7 @@ node test/smoke-roletrack.cjs
 5. （v2.23.0）配置角色状态（独立连接），发消息 → 新助手楼层后台自动追踪并写入 extra（刷新仍在）；（v2.25.0）故事历程 tab 统一楼层卡片显示已追踪/已过期/缺失徽章与角色状态（有变化时单行 JSON，空不显示），工具栏「角色状态」分组 补齐缺失/强制重建/擦除（口令）行为正确；徽章/按钮/状态行/统计行均带功能前缀（角色状态追踪…/分层摘要…）可区分；发送预览的 CHARACTER_CARD 中可变字段为顺序合并后的最终值；模板去掉 `<可变>` 后故事历程 tab 追踪统计行提示去标记且追踪拒绝生成。
 5. 编辑某旧楼层消息 → 仅该天 L1 失效（故事 tab 该天显示未生成），其余天摘要保留；后台自动重建。
 6. 配置不允许 CORS 的 API → 状态行 + console 明确报错，metadata 不被污染。
-7. （v2.11.1）解析失败气泡时机：让某次回复的 `<NEW_STORY_DATA>` JSON 损坏 → **回复到达即**弹出红色气泡（无需再发一条消息）；手动编辑修复该楼层后气泡不再出现、侧栏失败楼层消失；再次编辑弄坏 → 重新弹出；删除消息/切换聊天不产生误报气泡。
+7. （v2.11.1）解析失败气泡时机：让某次回复的 `<NEW_STORY_DATA>` JSON 损坏 → **回复到达即**弹出红色气泡（无需再发一条消息）；手动编辑修复该楼层后气泡不再出现、侧栏失败楼层消失；再次编辑弄坏 → 重新弹出；删除消息/切换聊天不产生误报气泡。（v2.30.2）手机窄屏（≤760px）下气泡显示在顶部顶栏下方并横向铺满、不遮挡输入框/被虚拟键盘盖住；PC 仍在右下角。
 8. （v2.29.0）基础设置 tab 角色卡模板块切「使用范围」为「当前聊天」→ textarea 以全局模板初始化，编辑/重置后另开聊天确认不影响其他聊天（发送预览与角色状态的可变模版均取本聊天覆盖）；切回「全局」→ 发送预览回退全局模板、覆盖文本保留（再切回「当前聊天」恢复）；切换聊天后窗口内（基础设置 tab 打开时）模板块随新聊天刷新。
 9. （v2.30.0）基础设置 tab「角色卡上限」调整数值 → 发送预览的 CHARACTER_CARD 角色数随之增减（超出上限的最旧角色先被淘汰）；清空/输入非法字符 → 回退默认 10；输入超范围值（0 / 999）→ 分别钳到 1 / 50；刷新后设置保留。
 
@@ -570,6 +571,7 @@ node test/smoke-roletrack.cjs
 
 | 版本 | 内容 |
 |---|---|
+| 2.30.2 | **修复移动端 NEW_STORY_DATA 解析失败气泡不可见**：ST 的 `html` 带 `-webkit-transform: translateZ(0)` 会成为 `position: fixed` 后代的包含块；移动端 `mobile-styles.css` 将 `body` 设为 `position: fixed` 脱离文档流后 `html` 高度塌缩为 0，气泡 `fixed + bottom: 78px` 被定位到视口上方（`y<0`）而看不见（PC 上 body 在文档流内使 html 高度等于视口高，表现正常）。气泡改为 `position: absolute` 相对 `#coo-root`（fixed 且显式 `100vw/100dvh`）定位，桌面仍右下角；移动端（`max-width: 760px`）改为顶部顶栏下方、左右 12px 横向铺满，避开底部输入框/虚拟键盘。纯 CSS 修复，两套冒烟测试全过 |
 | 2.30.1 | **清理 RAG 时代残留字样（无行为变更）**：删除 `buildPromptData` 已无调用方的 `options.runRag` 兼容回退（仅读 `options.runFold`）；注释/常数说明中的「RAG 远端条目」「检索文本」「召回结果」等过时措辞改为分层折叠口径；UI/CSS 的 `coo-rag-info` / `coo-rag-hit-score` / `coo-rag-miss-score` 重命名为 `coo-hier-info` / `coo-pill-accent` / `coo-pill-muted`（变量 `ragInfo`→`hierInfo`，样式不变）；design.md 现行描述同步（流程图 `runRag`→`runFold`、功能清单/设计决策去掉 RAG 召回残留），§16 历史版本记录保留原样。两套冒烟测试全过 |
 | 2.30.0 | **角色卡槽位上限改为基础设置项**：原硬编码常量 `ROLE_CARD_MAX_SLOTS=10` 改为设置项 `roleCardMaxSlots`（UI 基础设置 tab「角色卡上限」数字行，默认 10），超出上限的角色按活跃度淘汰的语义不变；常量改为钳制三元组 `ROLE_CARD_SLOTS_MIN/MAX/DEFAULT`（1~50，非法回退 10），引擎经 `getRoleCardMaxSlots()` 读取（口径同 `getFanin`：钳制 + 回退），UI 输入经同一组常量钳制后写入设置。冒烟测试新增 hybrid O 场景（上限淘汰/上下限钳制/非法回退） |
 | 2.29.0 | **角色卡 JSON 模板使用范围（全局/当前聊天）**：新增 per-chat 覆盖档 `chat_metadata["chat-optimization-v2-character"] = {scope: 'global'\|'chat', template}`（`scope='chat'` 且 `template` 非空 → 本聊天生效覆盖，否则回退全局 `characterPrompt`；`scope='global'` 保留 `template` 不删，来回切不丢数据；存档形状非法按 global+空处理）。引擎/角色状态追踪/UI 统一改经 `Settings.getCharacterPrompt()` 取生效文本（`getCharPrompt` 模板注入、`mergeDataInfo` checkPath 新键校验、`getVariableInfo` 可变模版解析、`getMergedStates`/`applyToCharacterData` 形状校验全部同源），新增 scope 访问器 `getCharacterTemplateStore/getCharacterPromptScope/setCharacterPromptScope/setCharacterPromptChat`（写档 `saveMetadataDebounced`；`setCharacterPromptScope('chat')` 无覆盖时以全局模板初始化；chat_metadata 不可用返回 null/false 供 UI 回滚）。UI 基础设置 tab 角色卡模板块新增「使用范围」select（当前聊天编辑/重置写 chat_metadata，全局编辑/重置写 extension_settings；切到当前聊天无覆盖即初始化；CHAT_CHANGED/CHAT_LOADED 且基础设置 tab 打开时整块重绘随新聊天刷新）；可变模版哈希 `th` 基于生效文本，切换范围即标脏相关楼层追踪。冒烟测试新增 hybrid N 场景（覆盖优先/回退/初始化/立即生效）与 roletrack M 场景（可变模版取覆盖） |
