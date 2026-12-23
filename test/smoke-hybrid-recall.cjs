@@ -97,6 +97,9 @@ function fnv1a32(text) {
 function makeEntry(day, time, loc, process) {
     return { 天数: day, 时间段: time, 地点: loc, 历程: process };
 }
+function dayText(n) {
+    return `W${Math.floor((n - 1) / 7) + 1}D${((n - 1) % 7) + 1}`;
+}
 function makeFloor(journey) {
     const mes = '正常回复内容\n<NEW_STORY_DATA>\n<NEW_HISTORY>\n' + JSON.stringify({ 故事历程: journey }) + '\n</NEW_HISTORY>\n</NEW_STORY_DATA>';
     return { mes, is_user: false };
@@ -113,7 +116,7 @@ function buildChat(numDays, userMes, perDay) {
     for (let d = 1; d <= numDays; d++) {
         const journey = [];
         for (let k = 0; k < n; k++) {
-            const e = makeEntry(`第${d}天`, TIMES[(d + k) % TIMES.length], `地点${d}`, `第${d}天发生了重要事件${d}-${k}，人物甲与人物乙在地点${d}达成了关键约定${d}-${k}。`);
+            const e = makeEntry(dayText(d), TIMES[(d + k) % TIMES.length], `地点${d}`, `第${d}天发生了重要事件${d}-${k}，人物甲与人物乙在地点${d}达成了关键约定${d}-${k}。`);
             journey.push(e);
             entries.push(e);
         }
@@ -133,7 +136,7 @@ function buildChatDays(dayNums, perDay) {
     for (const d of dayNums) {
         const journey = [];
         for (let k = 0; k < n; k++) {
-            journey.push(makeEntry(`第${d}天`, TIMES[(d + k) % TIMES.length], `地点${d}`, `第${d}天发生了重要事件${d}-${k}，人物甲与人物乙在地点${d}达成了关键约定${d}-${k}。`));
+            journey.push(makeEntry(dayText(d), TIMES[(d + k) % TIMES.length], `地点${d}`, `第${d}天发生了重要事件${d}-${k}，人物甲与人物乙在地点${d}达成了关键约定${d}-${k}。`));
         }
         chat.push(makeFloor(journey));
         chat.push({ mes: '好', is_user: true });
@@ -209,12 +212,12 @@ async function measureFullTokens() {
     check('B: 有天被折叠', statsB.hier.foldedDays >= 1, statsB.hier);
     const dayB = Object.fromEntries(statsB.hier.days.map(d => [d.dayKey, d.level]));
     check('B: 中段最新天保持原文（level 0）', dayB['5'] === 0, dayB);
-    check('B: 被正文覆盖的天不折叠且条目回归中段（# 第6天|）', dayB['6'] === 0 && statsB.lastMessage.includes('# 第6天|'), dayB);
+    check('B: 被正文覆盖的天不折叠且条目回归中段（# W1D6|）', dayB['6'] === 0 && statsB.lastMessage.includes('# W1D6|'), dayB);
     check('B: 最旧天已折叠（level ≥ 1）', (dayB['1'] || 0) >= 1, dayB);
     check('B: 前文含最旧天 L1 全文', l1Text1 && statsB.lastMessage.includes(l1Text1), l1Text1);
-    check('B: 前文不含最旧天 L0 块头（# 第1天|上午|）', !statsB.lastMessage.includes('# 第1天|上午|'), 'dup-check');
+    check('B: 前文不含最旧天 L0 块头（# W1D1|上午|）', !statsB.lastMessage.includes('# W1D1|上午|'), 'dup-check');
     check('B: 装配过程不调 LLM（发送永不等待）', fetchCallCount === 0, fetchCallCount);
-    check('B: 天摘要伪条目与原文同形（# 第1天|全天|）', statsB.lastMessage.includes('# 第1天|全天|'), statsB.lastMessage.slice(0, 500));
+    check('B: 天摘要伪条目与原文同形（# W1D1|全天|）', statsB.lastMessage.includes('# W1D1|全天|'), statsB.lastMessage.slice(0, 500));
     check('B: 天为原子单位（同天条目同进退）', statsB.hier.days.every(d => typeof d.level === 'number'), statsB.hier.days);
 
     // 场景 C（上层合并）：20 天 fanin 3 → L2 参与折叠；实际渲染槽位从旧到新层级非递增
@@ -320,9 +323,9 @@ async function measureFullTokens() {
     NS.bridge.extensionSettings['chat-optimization-v2'] = baseSettings();
     await quiet(NS.SubSummary.generateMissing());
     const covL1 = NS.SubSummary.getCoverage();
-    check('L: 未封天跳过（第 3 天缺失）', covL1.days.length === 3 && covL1.days[0].text && covL1.days[1].text && !covL1.days[2].text, covL1.days.map(d => [d.dayKey, !!d.text]));
+    check('L: 未封天跳过（W1D3 缺失）', covL1.days.length === 3 && covL1.days[0].text && covL1.days[1].text && !covL1.days[2].text, covL1.days.map(d => [d.dayKey, !!d.text]));
     // 追加第 4 天楼层（插到末尾用户消息前，不清 metadata，模拟次日历程出现）
-    chat.splice(chat.length - 1, 0, makeFloor([makeEntry('第4天', '上午', '地点4', '第4天发生了重要事件4。')]), { mes: '好', is_user: true });
+    chat.splice(chat.length - 1, 0, makeFloor([makeEntry(dayText(4), '上午', '地点4', '第4天发生了重要事件4。')]), { mes: '好', is_user: true });
     await quiet(NS.SubSummary.generateMissing());
     const covL2 = NS.SubSummary.getCoverage();
     const l3 = covL2.days.find(d => d.dayKey === '3');
@@ -350,15 +353,15 @@ async function measureFullTokens() {
     // 连续性保留），楼层原文其余部分保留，ST chat 楼层数据不被修改
     buildChat(4);
     // 楼层 2（chat[3]）模拟生成中断的未闭合尾块
-    chat[3].mes = '截断楼层正文标记M\n<NEW_STORY_DATA>\n<NEW_HISTORY>\n{ "故事历程": [ { "天数": "第2天"';
+    chat[3].mes = '截断楼层正文标记M\n<NEW_STORY_DATA>\n<NEW_HISTORY>\n{ "故事历程": [ { "天数": "W1D2"';
     NS.bridge.extensionSettings['chat-optimization-v2'] = baseSettings({ keepCount: 4 });
     const mesBackupM = chat.map(m => m.mes);
     await quiet(NS.Engine.refreshStats());
     const statsM = NS.Engine.getStats();
     check('M: 楼层原文保留（剥离块后其余正文仍在）', statsM.lastMessage.includes('正常回复内容') && statsM.lastMessage.includes('截断楼层正文标记M'), statsM.lastMessage.slice(0, 200));
     check('M: NEW_STORY_DATA 原始块已剥离', !statsM.lastMessage.includes('"故事历程":[{'), 'raw-block-leak');
-    check('M: 未闭合尾块一并剥离', !statsM.lastMessage.includes('{ "故事历程": [ { "天数": "第2天"'), 'open-tail-leak');
-    check('M: 正文楼层历程条目回归中段 markdown', statsM.lastMessage.includes('关键约定1') && statsM.lastMessage.includes('# 第3天|') && statsM.lastMessage.includes('关键约定4'), statsM.lastMessage.slice(0, 200));
+    check('M: 未闭合尾块一并剥离', !statsM.lastMessage.includes('{ "故事历程": [ { "天数": "W1D2"'), 'open-tail-leak');
+    check('M: 正文楼层历程条目回归中段 markdown', statsM.lastMessage.includes('关键约定1') && statsM.lastMessage.includes('# W1D3|') && statsM.lastMessage.includes('关键约定4'), statsM.lastMessage.slice(0, 200));
     check('M: ST chat 楼层数据不被修改', chat.every((m, i) => m.mes === mesBackupM[i]));
 
     // 场景 G（解析失败气泡总线，事件驱动）：楼层 2 的 NEW_HISTORY JSON 损坏
@@ -377,7 +380,7 @@ async function measureFullTokens() {
     buildChat(4);
     chat[1].mes = brokenMes;
     fireEvent('message_received', 1);
-    const fixed = makeFloor([makeEntry('第1天', '晚上', '地点1', '第1天发生了重要事件1。')]);
+    const fixed = makeFloor([makeEntry(dayText(1), '晚上', '地点1', '第1天发生了重要事件1。')]);
     chat[1].mes = fixed.mes;
     fireEvent('message_edited', 1);
     check('G2: 修复后无新广播', parseFailEvents.length === 1, parseFailEvents.length);
@@ -447,7 +450,7 @@ async function measureFullTokens() {
     // 每次装配前重建聊天：runAssemble 会把 chat 原地压成 1 条
     function makeCardFloor(d, name) {
         const mes = '正常回复内容\n<NEW_STORY_DATA>\n<NEW_HISTORY>\n'
-            + JSON.stringify({ 故事历程: [makeEntry(`第${d}天`, '上午', `地点${d}`, `第${d}天人物甲与人物乙交流。`)] })
+            + JSON.stringify({ 故事历程: [makeEntry(dayText(d), '上午', `地点${d}`, `第${d}天人物甲与人物乙交流。`)] })
             + '\n</NEW_HISTORY>\n<NEW_CHARACTER_CARD>\n'
             + JSON.stringify({ [name]: { 职业: '路人' } })
             + '\n</NEW_CHARACTER_CARD>\n</NEW_STORY_DATA>';
@@ -479,4 +482,36 @@ async function measureFullTokens() {
     NS.bridge.extensionSettings['chat-optimization-v2'] = baseSettings({ roleCardToggle: true, roleCardMaxSlots: 0 });
     const statsO4 = await quiet(runAssemble());
     check('O: 低于下限钳制到 1', statsO4.lastMessage.includes('"龙套12"') && !statsO4.lastMessage.includes('"龙套11"'), 'clamp-min');
+
+    // 场景 P（天数 WxD y 写法，v2.31.0）：W = Week，D = Day（周/日 1 起，D∈1..7），
+    // 同时兼容旧「第N天」解析；渲染统一输出 WxD y 写法
+    check('P: formatDayLabel 周/日换算', NS.Engine.formatDayLabel(1) === 'W1D1'
+        && NS.Engine.formatDayLabel(7) === 'W1D7'
+        && NS.Engine.formatDayLabel(8) === 'W2D1'
+        && NS.Engine.formatDayLabel(19) === 'W3D5'
+        && NS.Engine.formatDayLabel(26) === 'W4D5',
+        [1, 7, 8, 19, 26].map(n => NS.Engine.formatDayLabel(n)));
+    check('P: parseDayNumber 解析 WxD y', NS.Engine.parseDayNumber('W1D1') === 1
+        && NS.Engine.parseDayNumber('W3D5') === 19
+        && NS.Engine.parseDayNumber('w2d6') === 13
+        && NS.Engine.parseDayNumber('W1D8') === null
+        && NS.Engine.parseDayNumber('W0D1') === null,
+        ['W1D1', 'W3D5', 'w2d6', 'W1D8', 'W0D1'].map(d => NS.Engine.parseDayNumber(d)));
+    check('P: parseDayNumber 兼容旧第N天', NS.Engine.parseDayNumber('第1天') === 1 && NS.Engine.parseDayNumber('第13天') === 13);
+    check('P: dayLabelOf 输出 WxD y', NS.Engine.dayLabelOf('1') === 'W1D1' && NS.Engine.dayLabelOf('19') === 'W3D5');
+    chat.length = 0;
+    for (const k of Object.keys(metadata)) delete metadata[k];
+    chat.push({ mes: '开场', is_user: true });
+    chat.push(makeFloor([
+        makeEntry('第1天', '上午', '甲地', '旧写法条目。'),
+        makeEntry('W1D1', '下午', '乙地', '新写法同日条目。'),
+        makeEntry('W2D1', '上午', '丙地', '第8天条目。'),
+    ]));
+    chat.push({ mes: '继续', is_user: true });
+    NS.bridge.extensionSettings['chat-optimization-v2'] = baseSettings();
+    const statsP = await quiet(runAssemble());
+    check('P: 新旧写法按同一数字天分组并统一渲染为 WxD y',
+        statsP.lastMessage.includes('# W1D1|上午|甲地') && statsP.lastMessage.includes('# W1D1|下午|乙地')
+        && statsP.lastMessage.includes('# W2D1|上午|丙地') && !statsP.lastMessage.includes('# 第1天|'),
+        statsP.lastMessage.slice(0, 500));
 })().catch(e => { console.error('TEST ERROR', e); process.exit(1); });

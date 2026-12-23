@@ -319,10 +319,44 @@
         };
     }
 
+    // 天数写法：W<周>D<日>（W = Week，D = Day，一周 7 天，周/日均从 1 开始；
+    // W1D1 = 第1天、W1D7 = 第7天、W2D1 = 第8天、W3D5 = 第19天）。
+    // 解析同时兼容旧版「第N天」写法；无法解析返回 null（调用方归入 unknown）。
     function parseDayNumber(dayStr) {
         if (typeof dayStr !== 'string') return null;
-        const m = dayStr.match(/第\s*(\d+)\s*天/);
-        return m ? parseInt(m[1], 10) : null;
+        const wd = dayStr.match(/^\s*W\s*(\d+)\s*D\s*(\d+)\s*$/i);
+        if (wd) {
+            const week = parseInt(wd[1], 10);
+            const day = parseInt(wd[2], 10);
+            if (isNaN(week) || isNaN(day) || week < 1 || day < 1 || day > 7) return null;
+            return (week - 1) * 7 + day;
+        }
+        const m = dayStr.match(/^\s*第\s*(\d+)\s*天\s*$/);
+        if (!m) return null;
+        const n = parseInt(m[1], 10);
+        return (isNaN(n) || n < 1) ? null : n;
+    }
+
+    function formatDayLabel(dayNumber) {
+        const n = Number(dayNumber);
+        if (!isFinite(n) || n < 1) return '';
+        const value = Math.floor(n);
+        const week = Math.floor((value - 1) / 7) + 1;
+        const day = ((value - 1) % 7) + 1;
+        return `W${week}D${day}`;
+    }
+
+    // 单日或跨日区间（如「W1D1~W1D5」「第1天~第5天」）统一规范为 WxD y 写法；
+    // 无法解析的原文原样返回（保持数据不丢）。
+    function normalizeDayText(dayStr) {
+        if (typeof dayStr !== 'string') return '';
+        const text = dayStr.trim();
+        if (text === '') return '';
+        if (text.indexOf('~') !== -1) {
+            return text.split('~').map((part) => normalizeDayText(part)).join('~');
+        }
+        const day = parseDayNumber(text);
+        return day !== null ? formatDayLabel(day) : text;
     }
 
     function extractItemProcess(item) {
@@ -367,7 +401,7 @@
         // 回退：没有可解析的天数，所有事件使用详细格式
         if (maxDay === 0) {
             return entries.map(item => {
-                const header = `# ${item.天数}|${item.时间段}|${item.地点}`;
+                const header = `# ${normalizeDayText(item.天数)}|${item.时间段}|${item.地点}`;
                 const process = extractItemProcess(item);
                 return `${header.trim()}\n ${process.trim()}`;
             }).join('\n');
@@ -392,7 +426,7 @@
             if (dayNum === -1 || dayNum === maxDay) {
                 // 当前天或无法解析的天：每个事件使用详细格式 [天数|时间段|地点]
                 for (const item of items) {
-                    const header = `# ${item.天数}|${item.时间段}|${item.地点}`;
+                    const header = `# ${normalizeDayText(item.天数)}|${item.时间段}|${item.地点}`;
                     const process = extractItemProcess(item);
                     result.push(`${header.trim()}\n ${process.trim()}`);
                 }
@@ -403,7 +437,7 @@
                 const flushGroup = () => {
                     if (groupItems.length === 0) return;
                     const first = groupItems[0];
-                    const header = `${first.天数}|${first.时间段}|${first.地点}`;
+                    const header = `${normalizeDayText(first.天数)}|${first.时间段}|${first.地点}`;
                     const allProcess = groupItems.map(item => extractItemProcess(item)).join('');
                     result.push(`# ${header.trim()}\n ${allProcess.trim()}`);
                 };
@@ -429,7 +463,8 @@
       * 单条历程条目 → 纯文本（含天数/时间段/地点，用作天摘要生成的当天历程输入）。
       */
     function entryToDocText(entry) {
-        const meta = [entry && entry.天数, entry && entry.时间段, entry && entry.地点]
+        const dayText = normalizeDayText(entry && entry.天数);
+        const meta = [dayText, entry && entry.时间段, entry && entry.地点]
             .map(s => (s == null ? '' : String(s).trim())).filter(Boolean).join(' ');
         const process = extractItemProcess(entry).trim();
         return [meta, process].filter(Boolean).join(' ');
@@ -777,7 +812,7 @@ ${newCharacterCardTemplate}
 
     function dayLabelOf(dayKey) {
         if (dayKey === 'unknown') return (Constants.HIER_UNKNOWN_DAY_LABEL || '未知天');
-        return `第${dayKey}天`;
+        return formatDayLabel(parseInt(dayKey, 10));
     }
 
     // 摘要伪条目地点：取时间范围内出现次数最多的前 Constants.SUMMARY_LOCATIONS_MAX 个
@@ -1329,6 +1364,10 @@ ${newCharacterCardTemplate}
         wordMapping,
         parseTemplate,
         validateTemplate,
+        parseDayNumber,
+        formatDayLabel,
+        normalizeDayText,
+        dayLabelOf,
         deepMerge,
         onStats,
         onParseFail,

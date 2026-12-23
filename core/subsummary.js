@@ -47,16 +47,11 @@
     }
 
     function parseDayNumber(dayStr) {
-        if (typeof dayStr !== 'string') return null;
-        const m = dayStr.match(/第\s*(\d+)\s*天/);
-        return m ? parseInt(m[1], 10) : null;
+        return Engine.parseDayNumber(dayStr);
     }
 
     function dayLabel(dayKey) {
-        if (dayKey === UNKNOWN_KEY) {
-            return (Constants.HIER_UNKNOWN_DAY_LABEL || '未知天');
-        }
-        return `第${dayKey}天`;
+        return Engine.dayLabelOf(dayKey);
     }
 
     // ------------------------------------------------------------------

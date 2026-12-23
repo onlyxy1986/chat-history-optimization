@@ -483,19 +483,13 @@
         return fieldBox;
     }
 
-    function parseStoryDayNumber(dayStr) {
-        if (typeof dayStr !== 'string') return null;
-        const m = dayStr.match(/第\s*(\d+)\s*天/);
-        return m ? parseInt(m[1], 10) : null;
-    }
-
     function storyDayKey(entry) {
-        const day = parseStoryDayNumber(entry.天数);
+        const day = Engine.parseDayNumber(entry && entry.天数);
         return day !== null ? String(day) : 'unknown';
     }
 
     function storyDayLabel(dayKey) {
-        return dayKey === 'unknown' ? '未知天' : `第${dayKey}天`;
+        return Engine.dayLabelOf(dayKey);
     }
 
     // 层级徽章：0=原文，1=天摘要，≥2=Lx合并，-1=已丢弃

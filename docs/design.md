@@ -1,6 +1,6 @@
 # Chat History Optimization (chat-optimization-v2) — 完整流程交接文档
 
-> 版本：v2.30.1（2026-12-16）
+> 版本：v2.31.0（2026-12-23）
 > 仓库：本目录是独立 git 仓库（嵌套在 SillyTavern 安装目录内），在此提交，不要提交到父仓库。
 > 无 package.json、无构建、无 lint。功能模块为浏览器端普通脚本。
 
@@ -113,7 +113,7 @@ AI 回复末尾（由 `getCharPrompt` 注入的模板要求）输出：
 ```
 <NEW_STORY_DATA>
 <NEW_HISTORY>
-{ "故事历程": [ { "天数":"第X天", "时间段":"清晨|上午|中午|下午|傍晚|晚上|深夜|凌晨", "地点":"大地点.小地点", "历程":"..." } ] }
+{ "故事历程": [ { "天数":"W1D1", "时间段":"清晨|上午|中午|下午|傍晚|晚上|深夜|凌晨", "地点":"大地点.小地点", "历程":"..." } ] }
 </NEW_HISTORY>
 <NEW_CHARACTER_CARD>
 { "角色名": { "角色设定": {...} } }
@@ -121,6 +121,7 @@ AI 回复末尾（由 `getCharPrompt` 注入的模板要求）输出：
 </NEW_STORY_DATA>
 ```
 
+- **天数写法（v2.31.0）**：`天数` 统一用 `W<周>D<日>`（W = Week，D = Day，一周 7 天，周/日均从 1 开始，D ∈ 1..7；`W1D1` = 第1天、`W1D7` = 第7天、`W2D1` = 第8天、`W3D5` = 第19天）。解析同时兼容旧版 `第N天`；内部仍换算为数字天排序/分组，读取与渲染统一规范为 `W<周>D<日>`（`Engine.parseDayNumber` / `formatDayLabel` / `normalizeDayText` / `dayLabelOf`，subsummary/UI 复用同一实现）。
 - 提取正则：`<NEW_STORY_DATA>` 块取**最后一个**（`matches[matches.length-1]`），块内再取 `<NEW_HISTORY>` / `<NEW_CHARACTER_CARD>`。
 - 解析前统一 `replace(/\/\/.*$/gm, '')` 去掉 `//` 行内注释（模板允许带注释，LLM 输出可能带回显）。
 - 取第一个 `{...}` 后 `JSON.parse`。
@@ -144,7 +145,7 @@ chat_metadata["chat-optimization-v2-hier"] = {
 }
 ```
 
-- `dayKey` = 天数数字字符串（`parseDayNumber` 结果），解析失败归 `"unknown"`（展示为"未知天"）。
+- `dayKey` = 天数数字字符串（`parseDayNumber` 结果；`W<周>D<日>` 与旧 `第N天` 均解析为同一数字天），解析失败归 `"unknown"`（展示为"未知天"）；UI 标签经 `dayLabelOf` 统一显示为 `W<周>D<日>`。
 - **哈希失效**：L1 读时重算当天条目语义哈希（仅天数/时间段/地点/历程，不含 floor/index；删楼层致后续楼层下标前移不再误伤），不匹配即视为缺失；上层节点读时重算子文本串哈希，不匹配即视为缺失。某天条目变化只脏该天 L1 + 覆盖该天的祖先链，不清整树。失效场景：楼层重新生成、手动编辑消息、切换 swipe。
 - 上层节点键为 span（`L<level>:<startKey>~<endKey>`）而非下标：严格整组 + 只合并同层连续节点，不满组/落单尾巴直接晋升（v2.23.1 起；此前提前合并 + 混层父在装配层永不可用，还会在加天时变孤儿致 UI 闪现又消失）；新增天只追加尾部节点，已凑满的旧节点键稳定。
 - **孤儿清理**：批次结束 `pruneStore()` 删除已不存在日子的 L1 与不在当前规划内的 upper；`fanin` 变化清空 upper（L1 与 fanin 无关保留），`loadStore` 读到旧 fanin 即清。
@@ -268,7 +269,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 
 ### 5.4 历程渲染（`renderJourneyMarkdown`）
 
-- 按 `第X天` 分组升序。
+- 按 `天数` 解析出的数字天分组升序（`W<周>D<日>` 与旧 `第N天` 均可解析，跨写法同数字天归为一组）；块头统一经 `normalizeDayText` 规范为 `W<周>D<日>` 写法。
 - `maxDay`（当前天）与无法解析天数的条目 → 每条详细格式：`# 天数|时间段|地点\n## 历程`。
 - 更早的天 → 聚合格式：按「天数+时间段+地点」合并连续条目（同组内字段全等才拼接，任意一项变化即新起一块）：`# 天数|时间段|地点\n## 组内历程拼接`（省 token）。
 - 回退：`maxDay==0`（无天数可解析）全部详细格式。
@@ -279,7 +280,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 ## 6. 分层摘要层级（v2.21.0）
 
 - **L0** = 历程条目全局有序数组（`fullJourney`，去重键 `JSON.stringify` 全等，与 `deepMerge` 一致）。
-- **L1** = 天摘要，一 key 一条；key = `parseDayNumber(天数)` 的数字字符串，解析失败归 `"unknown"`。输入 = 该天全部 L0 条目（`entryToDocText` 拼装）。
+- **L1** = 天摘要，一 key 一条；key = `parseDayNumber(天数)` 的数字字符串（兼容 `W<周>D<日>` 与旧 `第N天`），解析失败归 `"unknown"`。输入 = 该天全部 L0 条目（`entryToDocText` 拼装，天数规范为 `W<周>D<日>`）。
 - **L(k≥2)** = 连续 `hierFanin`（默认 5，钳制 `HIER_FANIN_MIN/MAX`）个 L(k-1) 节点合并，层数按需生长，`HIER_MAX_LEVELS`（默认 4）封顶。规划由 `planUpperTree` 按存在天数的顺序从最旧侧切块（位置切块，不按绝对天数对齐；span 取首尾，中间缺的天直接归入该组，如 `L2:1~10=[1,2,3,4,10]`）；严格整组合并（不满 `fanin` 的尾巴全部晋升，v2.23.1 起；此前 `2~fanin-1` 提前合并致尾巴 key 天天变），不同层节点永不混入同一父。代价：尾巴凑满前无父（如 fanin5 时 L3 需 25 天），极端预算下尾巴靠 L1/丢弃顶（装配永不等 LLM，见 §5.2-7）。
 - 上层节点键为 span（`L<level>:<startKey>~<endKey>`）而非下标：新增天只追加尾部节点，旧节点键稳定。
 - 摘要长度只由两个纯文本模板的措辞控制（`hierDayPrompt` / `{{当天历程}}`、`hierMergePrompt` / `{{子摘要列表}}`，L2 及以上复用同一个合并模板），代码不改写不截断，只做整节点取舍。
@@ -287,8 +288,8 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 ## 7. 统一 markdown 渲染（`summaryToEntry`）
 
 - 摘要伪装成与 L0 同形的条目，复用 `renderJourneyMarkdown`，三段**分开渲染后拼接**（不混在一次调用里，防同天 L1/L0 被错误合并）：
-  - L1 → `{天数:"第X天", 时间段:"全天", 地点:当天出现次数 top N 地点, 历程:摘要原文}`；
-  - L(k≥2) → `{天数:"第X天~第Y天", 时间段:"多日", 地点:覆盖范围内出现次数 top N 地点, 历程:摘要原文}`。
+  - L1 → `{天数:"W1D1", 时间段:"全天", 地点:当天出现次数 top N 地点, 历程:摘要原文}`；
+  - L(k≥2) → `{天数:"W1D1~W2D5", 时间段:"多日", 地点:覆盖范围内出现次数 top N 地点, 历程:摘要原文}`。
   - 地点字段不全量拼接：按时间范围内出现次数取前 `Constants.SUMMARY_LOCATIONS_MAX`（默认 5）个地点（次数并列按首现顺序），用 `,` 连接，末尾追加 `等地点`（如 `A,B,C等地点`），避免跨天父摘要把所有地点铺开撑大 token。跨天父摘要按 span 内各天 `locationCounts` 求和后取 top。
 - 摘要原文原样使用，不走 `extractItemProcess` 的补句号逻辑；`maxDay` 仍从完整 L0 计算后透传各段。
 - 正文 tail 为 assistant 原文（v2.28.0 起拼接时剥离其中 NEW_STORY_DATA 原始块，其历程条目已在历程 markdown 中）接最后（对话与历程本质不同，不统一）。
@@ -373,8 +374,8 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 
 ### 10.5 默认摘要模板（产品数据，长度只由措辞控制）
 
-- `hierDayPrompt`：天摘要（同一天历程 → 一条纯文本，默认模板要求保留关键细节、用角色名、相对时间转绝对时间）。
-- `hierMergePrompt`：合并摘要（连续子摘要 → 一条纯文本，L2 及以上复用，要求保留主线、合并重复）。
+- `hierDayPrompt`：天摘要（同一天历程 → 一条纯文本，默认模板要求保留关键细节、用角色名、相对时间转绝对时间；v2.31.0 起绝对时间示例用 `W<周>D<日>` 写法如 `W2D6`）。
+- `hierMergePrompt`：合并摘要（连续子摘要 → 一条纯文本，L2 及以上复用，要求保留主线、合并重复；相对时间同样要求转为 `W<周>D<日>` 绝对写法）。
 
 ---
 
@@ -424,7 +425,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 | `roleCardMaxSlots` | 10 | 角色卡槽位上限（v2.30.0；最多同时注入的角色卡数，超出按活跃度淘汰；钳制 `ROLE_CARD_SLOTS_MIN/MAX`=1~50，非法回退默认 10） |
 | `keepCount` | 3 | 正文保留的 assistant 回复条数（拼接时剥离 NEW_STORY_DATA 块，其历程并入前文中段） |
 | `tokenLimit` | 51200 | prompt token 上限（v2.9.1 起先扣除模板/包装开销再分配内容预算，保证最终 tokenCount ≤ 该值） |
-| `historyPrompt` | （中文 JSON 模板） | NEW_HISTORY 模板，产品数据 |
+| `historyPrompt` | （中文 JSON 模板） | NEW_HISTORY 模板，产品数据；v2.31.0 起 `天数` 统一要求 `W<周>D<日>` 写法（示例 `W1D1`、`W1D3傍晚`、`W2D6`），解析仍兼容旧 `第N天` |
 | `characterPrompt` | （中文 JSON 模板） | NEW_CHARACTER_CARD 模板，产品数据；v2.29.0 起可被本聊天覆盖档取代（统一经 `Settings.getCharacterPrompt()` 解析，见 §4.6） |
 | `subSummaryToggle` | true | 分层摘要自动生成开关（手动生成不受限；键名沿用旧二级摘要开关） |
 | `subSummarySource` | 'fetch' | 'fetch' / 'profile' |
@@ -482,6 +483,7 @@ UI 的「发送预览」与窗口打开时的 `Engine.refreshStats()` 走**同�
 | fetch 与 profile 双连接方式 | fetch 简单但 Key 过浏览器+CORS 风险；profile 走 ST 服务端解密更安全（UI 文案已注明） |
 | 分层摘要状态节流 + 天分组重绘 | 300ms trailing throttle + 终态/单天完成时重绘天分组列表（天数少，成本低） |
 | UI 全 createElement + 事件委托 | AGENTS.md 硬约束；委托使 tab 每次重建 DOM 无需重绑 |
+| 天数统一用 W<周>D<日> 写法（v2.31.0） | 比「第N天」更直观体现周/日进度（W = Week，D = Day，周/日 1 起）；内部仍换算为数字天保证排序/分组/封天/摘要哈希不变；解析兼容旧 `第N天`、渲染统一规范，老聊天无需迁移 |
 | 角色卡模板支持全局/当前聊天双范围（v2.29.0） | 不同角色卡需要不同字段集：per-chat 覆盖档存 chat_metadata 随聊天走，全局默认留在 extension_settings；scope 显式存档（切回全局保留 template，来回切不丢数据）；引擎/追踪/UI 单一解析入口 `getCharacterPrompt()`，模板注入、新键校验、可变模版、形状校验全部同源 |
 | 菜单项 500ms×30 重试 | ST 扩展菜单 DOM 就绪时机不定 |
 
@@ -515,18 +517,19 @@ node test/smoke-hybrid-recall.cjs
 
 - mock `window/document/navigator` + `NS.bridge`（假 `getTokenCountAsync` = 长度/1.5 且计数 `tokenCallCount`，与 `EST_CHARS_PER_TOKEN` 同口径；`chat_metadata` 内存对象；最小事件总线 `eventSource` + `fireEvent` 触发器；全局 `fetch` 桩按模板类型回确定性纯文本摘要并计数 `fetchCallCount`），用 `(0,eval)` 按加载序注入 `constant/settings/engine/subsummary` 四个模块。
 - 额外 mock：`Engine.onParseFail` 订阅间谍（验证解析失败气泡广播）。
-- 构造多天假聊天（默认一楼层一条，B/C 场景每天 3 条），跑 17 个确定性场景（预算相对全量动态校准）：A/B/C/D/E/F/G/G2 见下；I（删楼层 L1 不误伤）/J（整组合并 + fanin 切换）/L（封天）/K（断层跨洞父）/H（profile 附加参数透传）/M（正文剥离）/N（角色卡模板使用范围）/O（角色卡槽位上限设置）见代码；
+- 构造多天假聊天（默认一楼层一条，B/C 场景每天 3 条），跑 18 个确定性场景（预算相对全量动态校准）：A/B/C/D/E/F/G/G2 见下；I（删楼层 L1 不误伤）/J（整组合并 + fanin 切换）/L（封天）/K（断层跨洞父）/H（profile 附加参数透传）/M（正文剥离）/N（角色卡模板使用范围）/O（角色卡槽位上限设置）/P（W<周>D<日> 天数写法）见代码；
   - **A**（零压缩）：token 充足 → 不触发折叠，chat 压成 1 条，前文含全部原文。
-  - **B**（折叠旧天）：收紧预算 → 最旧天折叠为 L1（伪条目 `# 第X天|全天|` 与原文同形），中段最新天保持原文；装配过程 fetch 计数为 0（发送永不等待）；天为原子单位。
+  - **B**（折叠旧天）：收紧预算 → 最旧天折叠为 L1（伪条目 `# W1D1|全天|` 与原文同形），中段最新天保持原文；装配过程 fetch 计数为 0（发送永不等待）；天为原子单位。
   - **C**（上层合并）：20 天 fanin 3 → 生成 6 个 L2；深压预算 → 从最旧侧压实（L2→L3 逐层上升），实际渲染槽位从旧到新层级非递增（高层离尾远），跨天伪条目含 `|多日|`，最终不超限。
   - **D**（无摘要兜底 + 精确丢弃）：无任何摘要 + 超预算 → 丢最旧天，保证硬上限，装配不调 LLM。
   - **E**（脏链）：改动某天条目 → 仅该天 L1 失效，其余有效。
   - **F**（fanin 钳制）：1 → 2，99 → 10。
   - **G**（解析失败气泡总线，事件驱动）：某楼层 NEW_STORY_DATA 块 JSON 损坏 → `MESSAGE_RECEIVED` 事件触发引擎检查，经 `onParseFail` 广播该楼层与原因；同内容再次到达不重复广播（历史失败不触发）。
   - **G2**（编辑修复/再损坏）：修复楼层后 `MESSAGE_EDITED` 不再广播且失败基线清空；再次损坏则重新广播（修复后重新损坏可再提示）。
-  - **M**（正文剥离 NEW_STORY_DATA，v2.28.0）：keepCount 内楼层的原始块（含截断生成的未闭合尾块）不出现在最终消息；其历程条目回归中段 markdown（含当前天详细格式头 `# 第N天|`）；楼层原文其余部分保留；经 `refreshStats` 路径校验 ST chat 楼层数据不被修改。A/B 场景另断言原始块已剥离、被正文覆盖的天不折叠且条目在中段。
+  - **M**（正文剥离 NEW_STORY_DATA，v2.28.0）：keepCount 内楼层的原始块（含截断生成的未闭合尾块）不出现在最终消息；其历程条目回归中段 markdown（含当前天详细格式头 `# W1D3|`）；楼层原文其余部分保留；经 `refreshStats` 路径校验 ST chat 楼层数据不被修改。A/B 场景另断言原始块已剥离、被正文覆盖的天不折叠且条目在中段。
   - **N**（角色卡模板使用范围，v2.29.0）：metadata 覆盖档 `scope='chat'` → `getCharacterPrompt()`/`getCharacterPromptScope()` 取覆盖、装配消息注入覆盖模板且不含全局默认字段；`scope='global'` → 回退全局且覆盖文本保留；`setCharacterPromptScope('chat')` 无覆盖时以全局模板初始化存档，`setCharacterPromptChat` 保存后立即生效。
   - **O**（角色卡槽位上限设置，v2.30.0）：12 个楼层各引入 1 张卡（`NEW_CHARACTER_CARD`），`roleCardMaxSlots=5` → 只保留最新 5 张（活跃度淘汰）；999 → 钳制到上限 50 全保留；非法值 → 回退默认 10；0 → 钳制到下限 1。
+  - **P**（天数写法，v2.31.0）：`formatDayLabel` 换算（1→W1D1、7→W1D7、8→W2D1、19→W3D5、26→W4D5）；`parseDayNumber` 解析 `W3D5`→19、`w2d6`→13，拒绝 `W1D8`/`W0D1`；兼容旧 `第13天`→13；`dayLabelOf` 输出 W 写法；新旧写法混排按同一数字天分组并统一渲染为 `# W1D1|...` 块头。
 - 改折叠装配/层级生成逻辑后**必须跑此测试**；新增场景往 `check` 里加。
 
 ### 15.1.1 角色状态追踪冒烟测试
@@ -564,6 +567,7 @@ node test/smoke-roletrack.cjs
 7. （v2.11.1）解析失败气泡时机：让某次回复的 `<NEW_STORY_DATA>` JSON 损坏 → **回复到达即**弹出红色气泡（无需再发一条消息）；手动编辑修复该楼层后气泡不再出现、侧栏失败楼层消失；再次编辑弄坏 → 重新弹出；删除消息/切换聊天不产生误报气泡。（v2.30.2）手机窄屏（≤760px）下气泡显示在顶部顶栏下方并横向铺满、不遮挡输入框/被虚拟键盘盖住；PC 仍在右下角。
 8. （v2.29.0）基础设置 tab 角色卡模板块切「使用范围」为「当前聊天」→ textarea 以全局模板初始化，编辑/重置后另开聊天确认不影响其他聊天（发送预览与角色状态的可变模版均取本聊天覆盖）；切回「全局」→ 发送预览回退全局模板、覆盖文本保留（再切回「当前聊天」恢复）；切换聊天后窗口内（基础设置 tab 打开时）模板块随新聊天刷新。
 9. （v2.30.0）基础设置 tab「角色卡上限」调整数值 → 发送预览的 CHARACTER_CARD 角色数随之增减（超出上限的最旧角色先被淘汰）；清空/输入非法字符 → 回退默认 10；输入超范围值（0 / 999）→ 分别钳到 1 / 50；刷新后设置保留。
+10. （v2.31.0）基础设置 tab 故事历程模板显示 `W1D1` 示例与 W 写法说明；AI 新回复的 `天数` 按 `W<周>D<日>` 输出；故事历程 tab 天标签显示 `W1D1`/`W2D1`/`W3D5` 等；旧聊天 `第N天` 条目仍能正确归组并统一显示为 W 写法；发送预览块头与天摘要伪条目均为 W 写法。
 
 ---
 
@@ -571,6 +575,7 @@ node test/smoke-roletrack.cjs
 
 | 版本 | 内容 |
 |---|---|
+| 2.31.0 | **天数写法改为 W<周>D<日>**：`天数` 字段统一用 W = Week、D = Day 的 `W<周>D<日>` 写法（一周 7 天、周/日均从 1 开始、D∈1..7；`W1D1`=第1天、`W1D7`=第7天、`W2D1`=第8天、`W3D5`=第19天）；`Engine.parseDayNumber` 解析新写法并兼容旧 `第N天`，新增 `formatDayLabel`/`normalizeDayText`/`dayLabelOf` 并导出，subsummary/UI 复用同一实现（不再各自解析/拼 `第X天`）；渲染块头、摘要伪条目、角色状态追踪输入、UI 天标签统一规范为 W 写法（跨日区间 `W1D1~W2D5` 两端分别规范）；默认 `historyPrompt`/`hierDayPrompt`/`hierMergePrompt` 同步改为 W 写法并要求模型输出 W 写法（`W1D1`、`W1D3傍晚`、`W2D6` 示例）；冒烟测试改为 W 写法并新增 P 场景（换算/解析/非法输入/旧写法兼容/混排归一） |
 | 2.30.2 | **修复移动端 NEW_STORY_DATA 解析失败气泡不可见**：ST 的 `html` 带 `-webkit-transform: translateZ(0)` 会成为 `position: fixed` 后代的包含块；移动端 `mobile-styles.css` 将 `body` 设为 `position: fixed` 脱离文档流后 `html` 高度塌缩为 0，气泡 `fixed + bottom: 78px` 被定位到视口上方（`y<0`）而看不见（PC 上 body 在文档流内使 html 高度等于视口高，表现正常）。气泡改为 `position: absolute` 相对 `#coo-root`（fixed 且显式 `100vw/100dvh`）定位，桌面仍右下角；移动端（`max-width: 760px`）改为顶部顶栏下方、左右 12px 横向铺满，避开底部输入框/虚拟键盘。纯 CSS 修复，两套冒烟测试全过 |
 | 2.30.1 | **清理 RAG 时代残留字样（无行为变更）**：删除 `buildPromptData` 已无调用方的 `options.runRag` 兼容回退（仅读 `options.runFold`）；注释/常数说明中的「RAG 远端条目」「检索文本」「召回结果」等过时措辞改为分层折叠口径；UI/CSS 的 `coo-rag-info` / `coo-rag-hit-score` / `coo-rag-miss-score` 重命名为 `coo-hier-info` / `coo-pill-accent` / `coo-pill-muted`（变量 `ragInfo`→`hierInfo`，样式不变）；design.md 现行描述同步（流程图 `runRag`→`runFold`、功能清单/设计决策去掉 RAG 召回残留），§16 历史版本记录保留原样。两套冒烟测试全过 |
 | 2.30.0 | **角色卡槽位上限改为基础设置项**：原硬编码常量 `ROLE_CARD_MAX_SLOTS=10` 改为设置项 `roleCardMaxSlots`（UI 基础设置 tab「角色卡上限」数字行，默认 10），超出上限的角色按活跃度淘汰的语义不变；常量改为钳制三元组 `ROLE_CARD_SLOTS_MIN/MAX/DEFAULT`（1~50，非法回退 10），引擎经 `getRoleCardMaxSlots()` 读取（口径同 `getFanin`：钳制 + 回退），UI 输入经同一组常量钳制后写入设置。冒烟测试新增 hybrid O 场景（上限淘汰/上下限钳制/非法回退） |
